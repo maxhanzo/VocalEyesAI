@@ -3,7 +3,7 @@ import AVFAudio
 @MainActor
 final class OfflineSpeechAnnouncer: NSObject, SpeechAnnouncing, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
-    private var completions: [ObjectIdentifier: CheckedContinuation<Void, Never>] = [:]
+    private var completions: [ObjectIdentifier: CheckedContinuation<Bool, Never>] = [:]
 
     override init() {
         super.init()
@@ -15,9 +15,13 @@ final class OfflineSpeechAnnouncer: NSObject, SpeechAnnouncing, AVSpeechSynthesi
     }
 
     func announceAndWait(_ text: String) async {
+        _ = await speakToCompletion(text)
+    }
+
+    func speakToCompletion(_ text: String) async -> Bool {
         let utterance = makeUtterance(text)
 
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             completions[ObjectIdentifier(utterance)] = continuation
             synthesizer.speak(utterance)
         }
@@ -27,14 +31,14 @@ final class OfflineSpeechAnnouncer: NSObject, SpeechAnnouncing, AVSpeechSynthesi
         _ synthesizer: AVSpeechSynthesizer,
         didFinish utterance: AVSpeechUtterance
     ) {
-        resumeCompletion(for: utterance)
+        resumeCompletion(for: utterance, finished: true)
     }
 
     func speechSynthesizer(
         _ synthesizer: AVSpeechSynthesizer,
         didCancel utterance: AVSpeechUtterance
     ) {
-        resumeCompletion(for: utterance)
+        resumeCompletion(for: utterance, finished: false)
     }
 
     private func makeUtterance(_ text: String) -> AVSpeechUtterance {
@@ -46,7 +50,7 @@ final class OfflineSpeechAnnouncer: NSObject, SpeechAnnouncing, AVSpeechSynthesi
         return utterance
     }
 
-    private func resumeCompletion(for utterance: AVSpeechUtterance) {
-        completions.removeValue(forKey: ObjectIdentifier(utterance))?.resume()
+    private func resumeCompletion(for utterance: AVSpeechUtterance, finished: Bool) {
+        completions.removeValue(forKey: ObjectIdentifier(utterance))?.resume(returning: finished)
     }
 }

@@ -13,8 +13,8 @@ struct ContentView: View {
                 )
 
             case .communication:
-                VEGridView(
-                    model: coordinator.communicationModel,
+                VocalEyesView(
+                    viewModel: coordinator.vocalEyesViewModel,
                     onOpenCalibration: coordinator.resetCalibration
                 )
             }

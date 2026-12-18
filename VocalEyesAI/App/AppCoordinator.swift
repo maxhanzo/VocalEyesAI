@@ -14,7 +14,7 @@ final class AppCoordinator {
 
     private(set) var route: Route
     let calibrationViewModel: CalibrationViewModel
-    let communicationModel: CommunicationModel
+    let vocalEyesViewModel: VocalEyesViewModel
 
     init(
         profileStore: any CalibrationProfileStoring = UserDefaultsCalibrationProfileStore()
@@ -28,7 +28,7 @@ final class AppCoordinator {
             profileStore: profileStore,
             announcer: OfflineSpeechAnnouncer()
         )
-        self.communicationModel = CommunicationModel()
+        self.vocalEyesViewModel = VocalEyesViewModel()
     }
 
     func enterCommunication() {

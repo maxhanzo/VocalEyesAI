@@ -1,67 +1,32 @@
-import Foundation
+enum BeckerBoard {
+    enum BlockPosition: CaseIterable, Identifiable {
+        case upperLeft, upperMiddle, upperRight
+        case lowerLeft, lowerMiddle, lowerRight
 
-struct BeckerBoard: Sendable {
-    struct Block: Identifiable, Sendable {
-        let id: BlockPosition
-        let letters: [Character]
-    }
+        var id: Self { self }
 
-    enum BlockPosition: String, CaseIterable, Identifiable, Sendable {
-        case upperLeft
-        case upperMiddle
-        case upperRight
-        case lowerLeft
-        case lowerMiddle
-        case lowerRight
-
-        var id: String { rawValue }
-    }
-
-    let blocks: [BlockPosition: Block]
-
-    static let standard = BeckerBoard(
-        blocks: [
-            .upperLeft: Block(id: .upperLeft, letters: Array("ABCD")),
-            .upperMiddle: Block(id: .upperMiddle, letters: Array("EFGH")),
-            .upperRight: Block(id: .upperRight, letters: Array("IJKL")),
-            .lowerLeft: Block(id: .lowerLeft, letters: Array("MNOP")),
-            .lowerMiddle: Block(id: .lowerMiddle, letters: Array("QRST")),
-            .lowerRight: Block(id: .lowerRight, letters: Array("UVWXYZ"))
-        ]
-    )
-
-    func block(for movement: EyeMovement) -> BlockPosition? {
-        switch movement {
-        case .upperLeft: .upperLeft
-        case .upperMiddle: .upperMiddle
-        case .upperRight: .upperRight
-        case .lowerLeft: .lowerLeft
-        case .lowerMiddle: .lowerMiddle
-        case .lowerRight: .lowerRight
-        default: nil
-        }
-    }
-
-    func letter(in block: BlockPosition, for movement: EyeMovement) -> Character? {
-        guard let letters = blocks[block]?.letters else {
-            return nil
+        init?(direction: EyeMovement) {
+            switch direction {
+            case .upperLeft: self = .upperLeft
+            case .up, .upperMiddle: self = .upperMiddle
+            case .upperRight: self = .upperRight
+            case .lowerLeft: self = .lowerLeft
+            case .down, .lowerMiddle: self = .lowerMiddle
+            case .lowerRight: self = .lowerRight
+            default: return nil
+            }
         }
 
-        let index: Int?
-        switch movement {
-        case .up: index = 0
-        case .down: index = 1
-        case .left: index = 2
-        case .right: index = 3
-        case .lowerLeft where letters.count > 4: index = 4
-        case .lowerRight where letters.count > 5: index = 5
-        default: index = nil
+        // Patient-side chart. Both rendering and selection read these positions.
+        var letters: [EyeMovement: Character] {
+            switch self {
+            case .upperLeft: [.up: "B", .left: "A", .right: "C", .down: "D"]
+            case .upperMiddle: [.up: "F", .left: "E", .right: "G", .down: "H"]
+            case .upperRight: [.up: "J", .left: "I", .right: "K", .down: "L"]
+            case .lowerLeft: [.up: "N", .left: "M", .right: "O", .down: "P"]
+            case .lowerMiddle: [.up: "R", .left: "Q", .right: "S", .down: "T"]
+            case .lowerRight: [.up: "V", .left: "U", .right: "W", .lowerLeft: "Y", .down: "X", .lowerRight: "Z"]
+            }
         }
-
-        guard let index, letters.indices.contains(index) else {
-            return nil
-        }
-
-        return letters[index]
     }
 }
