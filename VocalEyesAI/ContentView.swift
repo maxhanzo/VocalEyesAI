@@ -9,7 +9,14 @@ struct ContentView: View {
             case .calibration:
                 CalibrationView(
                     viewModel: coordinator.calibrationViewModel,
-                    onCalibrationFinished: coordinator.enterCommunication
+                    onCalibrationFinished: coordinator.enterCommunication,
+                    onOpenDiagnostic: coordinator.showDiagnostic
+                )
+
+            case .diagnostic:
+                DiagnosticView(
+                    viewModel: coordinator.diagnosticViewModel,
+                    onClose: coordinator.closeDiagnostic
                 )
 
             case .communication:

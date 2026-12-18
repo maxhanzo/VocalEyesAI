@@ -3,6 +3,7 @@ import SwiftUI
 struct CalibrationView: View {
     let viewModel: CalibrationViewModel
     let onCalibrationFinished: () -> Void
+    let onOpenDiagnostic: () -> Void
 
     var body: some View {
         GeometryReader { geometry in
@@ -115,6 +116,11 @@ struct CalibrationView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(!viewModel.canStartOrAdvance)
+
+            Button("OPEN DIAGNOSTIC") {
+                onOpenDiagnostic()
+            }
+            .buttonStyle(.bordered)
         }
         .frame(maxWidth: 720)
         .frame(maxWidth: .infinity)
@@ -124,6 +130,7 @@ struct CalibrationView: View {
 #Preview {
     CalibrationView(
         viewModel: CalibrationViewModel(),
-        onCalibrationFinished: {}
+        onCalibrationFinished: {},
+        onOpenDiagnostic: {}
     )
 }

@@ -1,0 +1,23 @@
+{
+  "configurations": [
+    {
+      "id": "C1",
+      "name": "Debug",
+      "options": {}
+    }
+  ],
+  "defaultOptions": {
+    "codeCoverage": false
+  },
+  "testTargets": [
+    {
+      "target": {
+        "containerPath": "container:VocalEyesAI.xcodeproj",
+        "identifier": "1C840F8030D50D9D00FD71E8",
+        "name": "VocalEyesAITests"
+      },
+      "parallelizable": true
+    }
+  ],
+  "version": 1
+}
