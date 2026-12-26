@@ -7,15 +7,19 @@ struct ContentView: View {
         Group {
             switch coordinator.route {
             case .calibration:
-                CalibrationView(
-                    viewModel: coordinator.calibrationViewModel,
-                    onCalibrationFinished: coordinator.enterCommunication,
-                    onOpenDiagnostic: coordinator.showDiagnostic
-                )
+                NavigationStack {
+                    CalibrationView(
+                        viewModel: coordinator.calibrationViewModel,
+                        cameraPreviewProvider: coordinator.eyeTrackingService,
+                        onCalibrationFinished: coordinator.enterCommunication,
+                        onOpenDiagnostic: coordinator.showDiagnostic
+                    )
+                }
 
             case .diagnostic:
                 DiagnosticView(
                     viewModel: coordinator.diagnosticViewModel,
+                    previewProvider: coordinator.diagnosticService,
                     onClose: coordinator.closeDiagnostic
                 )
 

@@ -11,6 +11,8 @@ physical-iPhone evidence and does not define implementation tasks.
 - Use a clean profile store for first-run scenarios and prepared valid, incompatible, and corrupt
   profile fixtures for routing and recovery tests.
 - Keep the existing `VocalEyesView` landscape board and joystick available.
+- For camera observability, use a phone mount or caregiver-held position that lets the caregiver
+  see the person's face and the app display at the same time.
 - Create the unit-test target, register it in the `VocalEyesAI` test plan, then verify a smoke test
   is discovered and executed in that order. The audit found no existing unit-test target and zero
   tests in the active test plan.
@@ -45,23 +47,31 @@ Run the configured test target and verify:
     Upper-left → confirm → Left → confirm produces A, with expected highlights and reset after
     each letter.
 
-## Earliest diagnostic-iPhone checkpoint
+## Earliest observability-iPhone checkpoint
 
-The earliest runnable diagnostic checkpoint is after the diagnostic build chain is complete:
-shared dual-measurement frame pipeline, first-launch diagnostic route, and diagnostic collection
-and reporting. Test-target setup is independent and is not required for this checkpoint.
+The smallest next build to run is the observability slice after T006c. It is intentionally before
+any production threshold change. It must show whether a failure occurs at camera framing, face
+detection, eye/pupil landmarks, measurement availability, or direction classification. It must
+also show the same camera preview and marker state during Calibration and Diagnostic; test-target
+setup remains independent.
 
 1. Build and run the app on a physical iPhone using the configured deployment target.
-2. On first launch with no saved profile, tap the development-only **Diagnostic** entry.
-3. Grant front-camera permission and select the full-image pupil-midpoint and eye-relative
-   measurements.
-4. Capture center, left, right, up, down, upper-left, upper-right, lower-left, and lower-right
-   using the spoken 3–2–1–0 window for each strategy from the same live frames.
-5. Run a fresh verification pass in the diagnostic order, including one deliberate prompt/input
-   mismatch to confirm the prompt does not bias either recognizer.
-6. Repeat in both landscape orientations and include small head movements.
-7. Review aggregate results per strategy and direction, including unavailable input. Do not export
-   frames or landmark traces.
+2. On first launch with no saved profile, open the caregiver positioning step. The app requests
+   camera permission when this preview first starts; grant it to continue.
+3. Move the stand around the person's comfortable resting position and confirm that the face is
+   inside the guide. Observe the front-camera image, face guide, eye markers, pupil markers, and
+   explicit tracking state before confirming the position.
+4. Tap the development-only **Diagnostic** entry; it starts its own active analysis session and
+   uses that session for the Diagnostic preview.
+5. Confirm that Diagnostic shows the requested direction separately from each strategy's live
+   recognized direction and unavailable state.
+6. Capture center, left, right, up, down, upper-left, upper-right, lower-left, and lower-right
+   using the spoken 3–2–1–0 window from the same live frames.
+7. Run a fresh verification pass in the diagnostic order, including one deliberate prompt/input
+   mismatch. Record whether the prompt remains separate from both recognizers.
+8. Repeat the physical check with eyes moving while the head remains still, then with the head
+   moving slightly while gaze stays on one target. Record the first failing stage and aggregate
+   results only. Do not export frames or landmark traces.
 
 ## Highest-risk physical-iPhone experiment
 
@@ -69,16 +79,20 @@ Run this before finalizing measurement and thresholds. The spoken capture window
 through zero; all numeric quality and stability thresholds below remain provisional:
 
 1. Start with no usable profile and grant front-camera permission.
-2. Test the current full-image pupil midpoint and the eye-relative measurement under the same
+2. Complete positioning at the person's comfortable resting position. If the face is out of
+   frame, eyes are unavailable, or head movement is excessive, record that state before trying to
+   capture.
+3. Test the current full-image pupil midpoint and the eye-relative measurement under the same
    protocol and from the same live frames.
-3. For center, up, down, left, and right, hold the gaze through the capture window and then make
-   small head translations and rotations while holding it.
-4. Test adjacent diagonal boundaries, especially upper-left versus up and left, then all four
+4. For center, up, down, left, and right, compare eyes moving with the head still against slight
+   head movement while gaze remains on one target.
+5. Test adjacent diagonal boundaries, especially upper-left versus up and left, then all four
    diagonals.
-5. Repeat the full matrix in both supported landscape orientations and record whether user-left
-   remains user-left after mirroring and orientation handling.
-6. Record valid-sample rate, dispersion, stable-match latency, confusion pairs, unavailable
-   tracking, and whether a stable direction remains stale after tracking loss.
+6. Repeat the full matrix in both supported landscape orientations and record whether user-left
+   remains user-left after mirroring and aspect-fill coordinate conversion.
+7. Record aggregate valid-sample rate, dispersion, stable-match latency, confusion pairs,
+   unavailable tracking, and the first failing stage. Confirm that markers clear rather than
+   remaining stale after tracking loss.
 
 **Device-only conclusions:** whether all nine directions are separable, whether orientation and
 mirroring are correct, whether small head movements are tolerated, and which measurement and
@@ -88,24 +102,28 @@ record the confusion and leave the production choice open.
 ## Physical-iPhone end-to-end procedure
 
 1. Launch without a usable profile; confirm CalibrationView opens.
-2. Complete all nine calibration targets, including a failed capture and a retry. Confirm the
+2. Complete the caregiver positioning step at a comfortable resting position. Confirm the
+   preview, face guide, eye/pupil markers, and explicit tracking state are visible before GO.
+3. Complete all nine calibration targets, including a failed capture and a retry. Confirm the
    failed retry does not destroy a prior usable capture.
-3. Verify using the fixed order, deliberately request up while the user supplies stable left,
+4. Verify using the fixed order, deliberately request up while the user supplies stable left,
    and confirm the UI shows “Requested up, recognized left” and one mismatch.
-4. Demonstrate tracking loss during verification; confirm unavailable is visible and the prompt
+5. Demonstrate tracking loss during verification; confirm unavailable is visible, markers clear,
+   and the prompt
    remains pending.
-5. Complete stable matches for all nine directions. Confirm Accept Calibration becomes available
+6. Complete stable matches for all nine directions. Confirm Accept Calibration becomes available
    only then; tap it and enter VocalEyesView.
-6. Relaunch and confirm the board opens directly.
-7. Tap Calibrate, then cancel or force a failed replacement/save. Confirm the previous profile
+7. Relaunch and confirm the board opens directly.
+8. Tap Calibrate, repeat positioning, then cancel or force a failed replacement/save. Confirm the previous profile
    remains usable and the caregiver sees the failure.
-8. Repeat with a successful replacement and confirm it is used after relaunch.
-9. Run the GA joystick sequence and record joystick regression evidence separately from camera
+9. Repeat with a successful replacement and confirm it is used after relaunch.
+10. Run the GA joystick sequence and record joystick regression evidence separately from camera
    evidence.
 
 ## Evidence record
 
 For each run record device model, OS version, orientation, measurement candidate, threshold set,
 target order, valid-sample rate, dispersion, stable-match latency, confusion pairs, tracking-loss
-behavior, and whether the result is simulated or physical-device evidence. Do not record frames,
-landmark traces, composed messages, or spoken messages.
+behavior, eyes-moving/head-still versus head-moving/gaze-held condition, first failing stage, and
+whether the result is simulated or physical-device evidence. Do not record frames, landmark
+traces, composed messages, or spoken messages.

@@ -19,17 +19,26 @@ enum CalibrationTarget: String, CaseIterable, Codable, Identifiable, Sendable {
         .lowerLeft, .down, .lowerRight
     ]
 
+    var displayName: String {
+        switch self {
+        case .center: "center"
+        case .left: "left"
+        case .right: "right"
+        case .up: "up"
+        case .down: "down"
+        case .upperLeft: "upper left"
+        case .upperRight: "upper right"
+        case .lowerLeft: "lower left"
+        case .lowerRight: "lower right"
+        }
+    }
+
     var instruction: String {
         switch self {
-        case .center: "Please look at the center of the screen."
-        case .left: "Please look to the left."
-        case .right: "Please look to the right."
-        case .up: "Please look up."
-        case .down: "Please look down."
-        case .upperLeft: "Please look upper left."
-        case .upperRight: "Please look upper right."
-        case .lowerLeft: "Please look lower left."
-        case .lowerRight: "Please look lower right."
+        case .center:
+            "Look at the center."
+        default:
+            "Look " + displayName + "."
         }
     }
 
@@ -84,4 +93,31 @@ struct CalibrationProfile: Codable, Sendable {
     let createdAt: Date
     let captures: [CalibrationCapture]
     let previewRadius: Double
+}
+
+struct CalibrationVerificationResult: Equatable, Sendable {
+    let requested: CalibrationTarget
+    let detected: CalibrationTarget?
+
+    var matches: Bool { detected == requested }
+}
+
+struct CalibrationCandidateRecognizer: Sendable {
+    let captures: [CalibrationCapture]
+
+    func classify(_ measurement: DiagnosticMeasurement) -> CalibrationTarget? {
+        captures.min { lhs, rhs in
+            squaredDistance(measurement, lhs) < squaredDistance(measurement, rhs)
+        }?.target
+    }
+
+    func evaluate(requested: CalibrationTarget, measurement: DiagnosticMeasurement?) -> CalibrationVerificationResult {
+        CalibrationVerificationResult(requested: requested, detected: measurement.flatMap(classify))
+    }
+
+    private func squaredDistance(_ measurement: DiagnosticMeasurement, _ capture: CalibrationCapture) -> Double {
+        let dx = measurement.x - capture.meanX
+        let dy = measurement.y - capture.meanY
+        return dx * dx + dy * dy
+    }
 }

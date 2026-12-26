@@ -15,6 +15,12 @@ full-image pupil midpoint or an eye-relative measurement before selecting the pr
 measurement path. The expected verification prompt is an independent test input; the recognizer
 emits only live recognition or unavailable tracking.
 
+The first physical-iPhone run showed that capture counts alone are not diagnostically sufficient.
+The next build therefore adds observability before any threshold change: caregiver positioning at
+a comfortable resting position, a preview from the same camera session used for analysis,
+aligned face/eye/pupil overlays, explicit tracking states, and separate requested/live strategy
+outputs.
+
 ## Technical Context
 
 <!--
@@ -49,6 +55,12 @@ physical iPhone.
 or logged. Prompts never enter the recognizer. Failed replacement saves leave the previous saved
 profile usable.
 
+The camera boundary must expose the current preview image and observation status to presentation
+without persisting raw frames or Vision objects. Preview and analysis in each screen share one
+session and one processed-frame coordinate space. Face, eye, and pupil coordinates are transformed
+once at the boundary for front-camera mirroring, aspect-fill crop, and both supported landscape
+orientations. Tracking loss emits cleared observations rather than leaving old markers visible.
+
 **Scale/Scope**: One caregiver, one person using the board, one local active profile, nine gaze
 directions, and one candidate replacement at a time. Gaze-to-board selection and long-blink
 confirmation are Feature 002 scope.
@@ -74,7 +86,9 @@ The design passes the constitution gates:
   and persistence.
 
 **Pre-design gate: PASS.** The measurement question is an explicit research/device experiment,
-not an unbounded design dependency.
+not an unbounded design dependency. The first device run adds an observability gate before that
+experiment: the caregiver must distinguish camera framing, face detection, eye/pupil landmark
+availability, measurement availability, and classification failure.
 
 ## Project Structure
 
@@ -135,6 +149,9 @@ VocalEyesAI/Features/Calibration/CalibrationView.swift
 VocalEyesAI/Features/Calibration/CalibrationViewModel.swift
 VocalEyesAI/Infrastructure/CalibrationServices.swift
 VocalEyesAI/Infrastructure/Camera/CameraCalibrationCaptureService.swift
+VocalEyesAI/Core/Data/Camera/DiagnosticMeasurementService.swift
+VocalEyesAI/UI/Views/DiagnosticView/DiagnosticView.swift
+VocalEyesAI/UI/Views/DiagnosticView/DiagnosticViewModel.swift
 VocalEyesAI/Features/Communication/VocalEyesView.swift
 VocalEyesAI/Features/Communication/VocalEyesViewModel.swift
 VocalEyesAI/Features/Communication/JoystickView.swift
@@ -198,6 +215,35 @@ suite, including the candidate-versus-existing-profile test; this is a project g
 evidence. The diagnostic build is independent of that test-target setup so device evidence can
 proceed while deterministic infrastructure is being created.
 
+### Observability-first checkpoint
+
+Before changing recognition thresholds, build the smallest camera-observability slice:
+
+1. Add a caregiver positioning state that establishes the person's comfortable resting position
+   and reports `face out of frame`, `eye landmarks unavailable`, and provisional `excessive head
+   movement` separately.
+2. Make Calibration's preview and capture consume the same `CameraCalibrationCaptureService`
+   session and processed-frame stream. Make Diagnostic's preview, dual measurements, and
+   verification windows consume the same `DiagnosticMeasurementService` session and frame stream.
+3. Display the front-camera image with a centralized overlay transform for the face guide and
+   eye/pupil markers. Clear markers on every unavailable observation. Test mirroring,
+   aspect-fill crop, and both landscape orientations with synthetic coordinates.
+4. In Diagnostic, display the requested direction in one field and each strategy's live
+   recognized direction or unavailable state in separate fields. Retain only aggregate counts
+   and stage-failure summaries.
+
+This is the smallest next build the caregiver can run to determine whether the failure is before
+classification or inside classification. It does not select a production measurement or alter
+thresholds. The physical check immediately after it compares eyes moving with the head still
+against slight head movement while gaze remains on one target, and records the first failing
+stage.
+
+The aggregate stage labels are: `camera framing`, `face detection`, `eye/pupil landmarks`,
+`measurement availability`, and `direction classification`. A frame with no face clears all
+face/eye/pupil overlays; a face without usable eye landmarks clears eye/pupil overlays and
+reports landmark unavailability. Excessive head movement is a provisional status relative to the
+comfortable resting reference, not a production rejection threshold until T007.
+
 ## Complexity Tracking
 
 > **Fill ONLY if Constitution Check has violations that must be justified**
@@ -210,6 +256,7 @@ proceed while deterministic infrastructure is being created.
 
 **Status: PASS.** The design keeps prompts outside recognition, models unavailable tracking and
 candidate replacement explicitly, preserves the active profile through failed replacement saves,
-and keeps gaze-to-board selection and blink confirmation out of scope. It defines deterministic
-test seams and a physical-iPhone evidence boundary, while preserving the existing VocalEyesView
-and joystick. No constitution violation requires an exception or complexity waiver.
+and keeps gaze-to-board selection and blink confirmation out of scope. It now adds an
+observability boundary for camera framing, landmarks, overlays, and stage-failure evidence while
+preserving the existing VocalEyesView and joystick. No constitution violation requires an
+exception or complexity waiver.

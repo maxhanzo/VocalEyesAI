@@ -11,8 +11,8 @@ final class AppCoordinator {
     }
 
     private let profileStore: any CalibrationProfileStoring
-    private let eyeTrackingService: CameraCalibrationCaptureService
-    private let diagnosticService: DiagnosticMeasurementService
+    let eyeTrackingService: CameraCalibrationCaptureService
+    let diagnosticService: DiagnosticMeasurementService
 
     private(set) var route: Route
     let calibrationViewModel: CalibrationViewModel
@@ -27,8 +27,9 @@ final class AppCoordinator {
         self.diagnosticService = DiagnosticMeasurementService()
         self.route = profileStore.load() == nil ? .calibration : .communication
         self.calibrationViewModel = CalibrationViewModel(
+            plan: .standard,
             captureService: eyeTrackingService,
-            previewService: eyeTrackingService,
+            observationService: eyeTrackingService,
             profileStore: profileStore,
             announcer: OfflineSpeechAnnouncer()
         )
@@ -42,7 +43,7 @@ final class AppCoordinator {
     func enterCommunication() {
         calibrationViewModel.stopPreviewTracking()
 
-        guard profileStore.load() != nil else {
+        guard calibrationViewModel.profileWasSaved(), profileStore.load() != nil else {
             return
         }
 
@@ -65,7 +66,6 @@ final class AppCoordinator {
     }
 
     func resetCalibration() {
-        profileStore.remove()
         calibrationViewModel.reset()
         route = .calibration
     }

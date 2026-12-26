@@ -10,6 +10,23 @@ protocol CalibrationCapturing: Sendable {
     ) async throws -> any CalibrationCaptureSession
 }
 
+protocol CameraObservationStreaming: Sendable {
+    func startObservationStream() async throws -> AsyncStream<CameraPreviewFrame>
+    func stopObservationStream()
+    func setRestingFaceReference(_ point: NormalizedPoint?)
+}
+
+struct MockCameraObservationService: CameraObservationStreaming {
+    func startObservationStream() async throws -> AsyncStream<CameraPreviewFrame> {
+        AsyncStream { continuation in
+            continuation.yield(.awaitingCalibration)
+        }
+    }
+
+    func stopObservationStream() {}
+    func setRestingFaceReference(_ point: NormalizedPoint?) {}
+}
+
 protocol EyeTrackingStreaming: Sendable {
     func startPreviewStream() async throws -> AsyncStream<EyeTrackingSample>
     func stopPreviewStream()
@@ -49,7 +66,7 @@ struct MockCalibrationCaptureSession: CalibrationCaptureSession {
 
 protocol CalibrationProfileStoring: Sendable {
     func load() -> CalibrationProfile?
-    func save(_ profile: CalibrationProfile)
+    func save(_ profile: CalibrationProfile) throws
     func remove()
 }
 
@@ -69,11 +86,8 @@ struct UserDefaultsCalibrationProfileStore: CalibrationProfileStoring {
         return try? JSONDecoder().decode(CalibrationProfile.self, from: data)
     }
 
-    func save(_ profile: CalibrationProfile) {
-        guard let data = try? JSONEncoder().encode(profile) else {
-            return
-        }
-
+    func save(_ profile: CalibrationProfile) throws {
+        let data = try JSONEncoder().encode(profile)
         defaults.set(data, forKey: key)
     }
 

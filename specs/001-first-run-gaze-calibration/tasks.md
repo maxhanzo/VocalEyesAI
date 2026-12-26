@@ -21,10 +21,13 @@ description: "Implementation tasks for Feature 001"
 - [X] T004 [P] Implement a development-only shared live camera-frame pipeline that feeds both `FullImagePupilMidpointMeasurement` and `EyeRelativePupilMeasurement` from the same front-camera frames and landmarks, retaining frames and landmark traces in memory only, in `VocalEyesAI/Core/Data/Camera/DiagnosticMeasurementService.swift`
 - [X] T005 Implement the development-only diagnostic route and caregiver-accessible entry from first launch, including the no-saved-profile case, without changing normal production routing, in `VocalEyesAI/App/Navigation/AppCoordinator.swift`, `VocalEyesAI/ContentView.swift`, and `VocalEyesAI/UI/Views/DiagnosticView/DiagnosticView.swift`
 - [X] T006 Implement diagnostic capture and fresh-verification collection for all nine labeled directions, keeping the expected verification prompt outside both recognizers and reporting aggregate results per strategy and direction, including unavailable input, in `VocalEyesAI/Core/Domain/UseCases/DiagnosticMeasurementUseCase.swift` and `VocalEyesAI/UI/Views/DiagnosticView/DiagnosticViewModel.swift`
-- [ ] T007 Run the physical-iPhone comparison only after T004–T006: collect labeled calibration captures for both strategies from the same live frames, then run a fresh verification pass in both supported landscape orientations, recording valid rate, dispersion, latency, confusions, head-movement effects, and unavailable input in `specs/001-first-run-gaze-calibration/research.md`
+- [X] T006a Add a caregiver positioning state for the person's comfortable resting position and explicit `face out of frame`, `eye landmarks unavailable`, and provisional `excessive head movement` outcomes, with deterministic state tests and recovery guidance in `VocalEyesAI/Core/Domain/Models/TrackingStatus.swift`, `VocalEyesAI/Core/Domain/UseCases/PositioningUseCase.swift`, and `VocalEyesAITests/Diagnostic/PositioningStateTests.swift`
+- [X] T006b Add a shared camera-preview frame contract and centralized mirrored/aspect-fill/landscape coordinate transform. Render the front-camera image, face guide, and current eye/pupil markers from the same session and processed frames used by Calibration and Diagnostic; clear markers on tracking loss and keep frames/landmarks in memory only in `VocalEyesAI/Core/Data/Camera/CameraPreviewFrame.swift`, `VocalEyesAI/Core/Data/Camera/CameraCoordinateMapper.swift`, `VocalEyesAI/Features/Calibration/CalibrationView.swift`, and `VocalEyesAI/UI/Views/DiagnosticView/DiagnosticView.swift`
+- [X] T006c Add separate Diagnostic requested-direction, full-image live-recognition, eye-relative live-recognition, unavailable, and first-failing-stage aggregate displays. Add deterministic overlay/stream tests and preserve the expected prompt outside both recognizers in `VocalEyesAI/UI/Views/DiagnosticView/DiagnosticViewModel.swift` and `VocalEyesAITests/Diagnostic/DiagnosticObservabilityTests.swift`
+- [ ] T007 Run the physical-iPhone comparison only after T004–T006c: collect labeled calibration captures for both strategies from the same live frames, then run a fresh verification pass in both supported landscape orientations. For each target compare eyes-moving/head-still with slight-head-movement/gaze-held, recording aggregate valid rate, dispersion, latency, confusions, unavailable input, and first failing stage in `specs/001-first-run-gaze-calibration/research.md`
 - [ ] T008 Decide the production measurement and provisional threshold set only from T007 evidence in `specs/001-first-run-gaze-calibration/research.md`; if neither strategy reliably separates all nine directions, record the observed confusion and leave the production choice open rather than selecting one by assumption
 
-**Checkpoint**: After T006, install the diagnostic build on an iPhone and run the exact procedure in `quickstart.md`; T007 and T008 are the physical-evidence gate and do not block independent domain, recovery, or persistence work.
+**Checkpoint**: After T006c, install the observability build on an iPhone and run the exact procedure in `quickstart.md`; T007 and T008 are the physical-evidence gate and do not block independent domain, recovery, or persistence work.
 
 ## Phase 2: Foundational Domain, Presentation, and Baseline Persistence
 
@@ -119,7 +122,7 @@ description: "Implementation tasks for Feature 001"
 ### Phase Dependencies
 
 - **Setup**: T001 → T002 → T003. T004–T006 form an independent diagnostic-build chain and may proceed while test setup is pending.
-- **Physical evidence**: T004 → T005 → T006 → T007 → T008. T008 may leave production measurement and thresholds open if neither strategy reliably separates all nine directions.
+- **Physical evidence**: T004 → T005 → T006 → T006a → T006b → T006c → T007 → T008. T008 may leave production measurement and thresholds open if neither strategy reliably separates all nine directions.
 - **Foundational**: T009–T017 and T018–T023 can use provisional thresholds and proceed while T007–T008 are pending. T018 must complete before US1 acceptance can save a profile.
 - **US1**: Depends on foundational domain contracts and T018. T029 depends on T008 for production strategy selection; simulated US1 work can proceed before T008.
 - **US2**: Depends on foundational contracts and can proceed while device evidence is pending.
@@ -128,28 +131,29 @@ description: "Implementation tasks for Feature 001"
 
 ### Parallel Opportunities
 
-- T004–T006 can proceed independently of T001–T003.
+- T004–T006 can proceed independently of T001–T003. T006a–T006c are the observability slice and must complete before T007.
 - T009–T017 can be split by domain boundary; T019–T023 can proceed once their contracts are stable.
 - US2 and US3 can proceed while T007–T008 are pending.
 - US1 tests T024–T026 can proceed in parallel; T027–T034 then integrate them with baseline persistence.
 
 ## Exact Diagnostic Checkpoint
 
-The earliest task after which the diagnostic mode can be opened on an iPhone is **T006**. Use this procedure:
+The smallest next build for diagnosing the physical failure is **T006c**. Use this procedure:
 
-1. Build and run the app on a physical iPhone after T006 using the existing project deployment target.
-2. On first launch with no saved profile, choose the development-only **Diagnostic** entry instead of normal calibration.
-3. Grant front-camera permission and select the full-image and eye-relative strategies for comparison.
-4. For each of the nine labeled directions, start a capture and hold the gaze through spoken 3, 2, 1, and zero.
-5. Complete a fresh verification pass in the diagnostic order, deliberately supplying live input that differs from the displayed prompt at least once.
-6. Repeat the comparison in both landscape orientations and include small head movements.
-7. Review aggregate results per strategy and direction, including unavailable input, without exporting frames or landmark traces.
+1. Build and run the app on a physical iPhone after T006c using the existing project deployment target.
+2. On first launch with no saved profile, complete positioning at the person's comfortable resting position, then choose the development-only **Diagnostic** entry.
+3. Confirm the front-camera image, face guide, eye/pupil markers, and explicit tracking state are visible and that markers clear on tracking loss.
+4. Grant front-camera permission and select the full-image and eye-relative strategies for comparison.
+5. For each of the nine labeled directions, start a capture and hold the gaze through spoken 3, 2, 1, and zero.
+6. Complete a fresh verification pass in the diagnostic order, deliberately supplying live input that differs from the displayed prompt at least once; compare the requested direction with each separate live strategy output.
+7. Repeat eyes-moving/head-still and slight-head-movement/gaze-held observations in both landscape orientations.
+8. Review aggregate results per strategy and direction, including unavailable input and the first failing stage, without exporting frames or landmark traces.
 
 ## Implementation Strategy
 
 ### MVP First
 
-1. Complete T001–T003 in order and independently build the diagnostic chain T004–T006.
+1. Complete T001–T003 in order and independently build the diagnostic chain T004–T006c.
 2. Run T007 and record T008 before selecting production measurement thresholds.
 3. Complete foundational domain and baseline persistence work.
 4. Complete US1 with simulated input and enter the existing board.

@@ -20,6 +20,37 @@
 
 ## User Scenarios & Testing *(mandatory)*
 
+### First physical-iPhone run evidence
+
+The first physical-iPhone run is owner-reported evidence: the build succeeded and the app
+reported calibration captures, but the caregiver could not tell whether the front camera framed
+the person's face, whether Vision detected both pupils, or whether either measurement strategy
+recognized changes in gaze. The cause of the calibration failure is unknown. This does not
+establish camera framing, landmark detection, recognition quality, orientation correctness, or a
+production measurement choice.
+
+Source inspection confirms that CalibrationView uses the injected
+`CameraCalibrationCaptureService` for both `CalibrationCapturing` and `EyeTrackingStreaming`.
+During capture, its Vision request requires a face, both pupil regions, and valid pupil points
+before appending a normalized full-image pupil midpoint; invalid frames are silently dropped.
+Calibration preview consumes that service's `EyeTrackingSample` stream through
+`CalibrationPreviewMapper` and `CalibrationViewModel`, but has no camera image, face guide,
+landmark markers, or explicit tracking-loss state. Calibration has no independent live direction
+recognizer: capture stores sample statistics, while preview maps the normalized sample to a
+highlighted target using the stored profile.
+
+DiagnosticView uses the separately injected `DiagnosticMeasurementService`, which owns a
+different camera session. It emits one `DiagnosticFrame` per processed frame, including
+full-image and eye-relative measurements or unavailable values, and classifies completed
+verification windows against labeled captures. It currently exposes numeric strategy values and
+aggregate verification reports, but no camera image, face/eye/pupil landmarks, or separate live
+recognized direction for each strategy during the requested prompt. Its direction classification
+currently occurs when a verification window finishes by nearest-distance comparison to the
+labeled capture means; the live cards show measurements, not a continuously recognized direction.
+
+These findings are source-confirmed. The physical run is owner-reported; no device-verified
+recognition or landmark result is available yet.
+
 ### User Story 1 - Calibrate and verify a new user (Priority: P1)
 
 On first launch, a caregiver guides the person using the board through a visual and spoken
@@ -40,17 +71,25 @@ live recognition for each direction, and confirm that the caregiver can enter th
 2. **Given** a target is displayed and spoken, **when** the caregiver presses GO and the person
    holds that gaze during the spoken 3–2–1 countdown, **then** capture begins with the spoken 3
    and finishes at zero, and the app reports whether the attempt is usable.
-3. **Given** all nine attempts are usable, **when** the caregiver begins verification, **then**
+3. **Given** calibration or recalibration is about to begin, **when** the caregiver completes the
+   positioning step, **then** the person can settle into a comfortable resting position while the
+   caregiver sees the front-camera image, face guide, eye/pupil markers, and a clear state for
+   face framing and landmark availability before continuing.
+4. **Given** the face leaves the frame, eye landmarks disappear, or head movement exceeds the
+   provisional tolerance during capture, **then** the app clears stale markers, identifies the
+   specific tracking state, and offers positioning or retry guidance without accepting the
+   attempt.
+5. **Given** all nine attempts are usable, **when** the caregiver begins verification, **then**
    the app advances through a fixed nine-direction sequence in an order different from
    calibration, records each prompted direction, and displays a live recognized direction while
    making clear when tracking is unavailable.
-4. **Given** a prompted direction is recorded for the current verification step, **when** the
+6. **Given** a prompted direction is recorded for the current verification step, **when** the
    person looks elsewhere, **then** the displayed recognized result follows live input rather
    than the prompted direction.
-5. **Given** the recognized direction does not match the prompted direction, **when** the
+7. **Given** the recognized direction does not match the prompted direction, **when** the
    caregiver retries that step, **then** the app rechecks the same prompted direction without
    restarting or changing the remaining verification sequence.
-6. **Given** all nine prompted directions have achieved stable live matches, **when** the
+8. **Given** all nine prompted directions have achieved stable live matches, **when** the
    caregiver taps Accept Calibration, **then** the candidate profile is saved locally and the
    caregiver can enter VocalEyesView.
 
@@ -153,6 +192,13 @@ profile fixtures and simulated failures, with relaunch behavior additionally che
 - The app is relaunched while calibration is incomplete or while a replacement is pending.
 - A direction is requested repeatedly, but live input consistently reports a neighboring or
   opposite direction.
+- The person's comfortable resting position is not centered or the face is partly outside the
+  camera image before capture begins.
+- The camera image is visible but the face is out of frame, eye landmarks are unavailable, or
+  head movement exceeds the provisional tolerance while the person is holding a gaze.
+- A tracking-loss frame leaves an old face, eye, or pupil marker visible.
+- The displayed camera preview is mirrored or aspect-fill cropped differently from the
+  coordinates used for overlays in either supported landscape orientation.
 
 ## Requirements *(mandatory)*
 
@@ -242,6 +288,69 @@ profile fixtures and simulated failures, with relaunch behavior additionally che
 - **FR-023**: The feature MUST record verification evidence separately for simulated input,
   joystick behavior, and physical-iPhone camera behavior, and MUST not describe simulated or
   owner-reported behavior as device-verified.
+- **FR-024**: Before the first target capture and before any recalibration capture, the app MUST
+  provide a caregiver-operated positioning step that asks the person to settle into a comfortable
+  resting position, shows the live front-camera image, and allows the caregiver to confirm that
+  the face is suitably framed. The confirmed resting position MUST be the reference for later
+  gaze observations; movement tolerances are provisional until physical-iPhone testing validates
+  them.
+- **FR-025**: During positioning and every capture window, the app MUST show a front-camera
+  preview produced from the same camera session and processed frame stream used for the analysis
+  samples in that flow. It MUST overlay a face-position guide and current eye/pupil markers when
+  those observations are available.
+- **FR-026**: Face guides and eye/pupil markers MUST remain aligned with the displayed camera
+  image through front-camera mirroring, aspect-fill cropping, and both supported landscape
+  orientations. The coordinate conversion MUST be centralized and testable without a camera.
+- **FR-027**: The app MUST clear face, eye, and pupil markers immediately when the current frame
+  loses the corresponding tracking observations; it MUST not leave stale markers that imply
+  current tracking.
+- **FR-028**: The caregiver-facing tracking state MUST distinguish at least `face out of frame`,
+  `eye landmarks unavailable`, and `excessive head movement`. Each state MUST explain the next
+  positioning or retry action and MUST not commit a usable capture by itself.
+- **FR-029**: DiagnosticView MUST show the requested direction as a prompt-owned value separate
+  from each strategy's live recognized direction. Both strategy outputs MUST be derived only from
+  current live input, and unavailable input MUST remain visible per strategy.
+- **FR-030**: Physical-device validation MUST include paired observations for each tested target:
+  eyes moving while the head remains still, and the head moving slightly while gaze is held on
+  one target. The evidence record MUST identify the first failing stage among camera framing,
+  face detection, eye/pupil landmarks, measurement availability, and direction classification,
+  while retaining only aggregate results and no frames or landmark traces.
+- **FR-031**: In landscape CalibrationView, the front-camera preview MUST fill the screen behind
+  the calibration overlays and the navigation bar MUST use the inline title `Calibration`. The
+  positioning overlay MUST show an upright, centered face-shaped oval with subtle dimming outside
+  the oval to guide the caregiver while the person settles into the comfortable resting position.
+- **FR-032**: Eye and pupil markers MUST remain live during positioning and capture, use small green
+  dots approximately 6–8 points in diameter with a thin contrasting outline, and be mapped through
+  the actual displayed preview bounds using the centralized mirroring and aspect-fill conversion.
+  The mapping MUST remain correct in both supported landscape orientations and after the preview is
+  resized.
+- **FR-033**: CalibrationView MUST show all nine noninteractive gaze indicators simultaneously in
+  a fixed 3×3 arrangement across the usable landscape screen, with the center target at screen
+  center. Inactive indicators MUST use quiet translucent styling and the requested target MUST be
+  immediately distinguishable. The caregiver MUST operate the phase action separately from these
+  visual gaze targets.
+- **FR-034**: CalibrationView MUST reserve one safe-area-aware primary-action region separate from
+  the nine targets. Confirm Resting Position, GO, Verify / Retry, Accept Calibration, and the
+  capture countdown MUST use that same region. Instructions and verification feedback MUST occupy
+  reserved overlay regions; longer messages MUST not move a target or the primary action offscreen.
+- **FR-035**: The landscape calibration presentation MUST keep the camera preview and its overlay
+  geometry edge to edge in the same coordinate space. It MUST show one thin upright oval without
+  a large rectangular dimming panel, place the eight arrow glyphs outside the oval, and render the
+  center as a bare crosshair. Target glyphs MUST have no tile backgrounds or borders; only the
+  requested glyph may use the emphasized color and stroke weight.
+- **FR-036**: The prompt MUST remain in a short reserved region beneath the navigation title and
+  away from the eye markers. Diagnostic access MUST be placed in the toolbar overflow. The fixed
+  primary action MUST use a safe-area corner clear of the target glyphs, and its button touch area
+  MUST remain available in every calibration phase.
+- **FR-037**: The face guide MUST use one shared oval geometry for positioning logic and its
+  displayed overlay. The default landscape presentation SHOULD target approximately 70% of the
+  viewport height and a width approximately 70% of its height, subject to keeping the guide,
+  targets, instruction rows, and primary action visible on the shortest supported viewport.
+- **FR-038**: The top safe-area presentation MUST use a centered `Calibration` title at
+  approximately 24 points semibold, with Tracking at the leading side and the toolbar overflow at
+  the trailing side. The instruction MUST occupy a separate row below the title. Capture prompts
+  MUST use human-readable text such as `Look upper right.`; verification MUST show a separate line
+  such as `Detected: lower right`, or `Detected: no stable direction` when no stable result exists.
 
 ### Key Entities
 
@@ -278,6 +387,28 @@ profile fixtures and simulated failures, with relaunch behavior additionally che
   profile remains unchanged until caregiver acceptance and a successful replacement save.
 - **SC-003**: In a deterministic test suite, 100% of unavailable-input events during capture or
   verification leave the profile unaccepted and expose a recovery action.
+- **SC-008**: On a physical iPhone, the caregiver can see the camera image, face-position guide,
+  eye/pupil markers, and explicit tracking state during positioning and capture, with no stale
+  marker remaining after a tracking-loss frame.
+- **SC-009**: In deterministic coordinate tests, the face guide and eye/pupil markers map to the
+  same displayed locations for mirrored front-camera input, aspect-fill crop offsets, and both
+  supported landscape orientations.
+- **SC-010**: In physical-iPhone comparison runs, each tested direction records separate aggregate
+  outcomes for eyes-moving/head-still and head-moving/gaze-held observations, including the first
+  failing stage when recognition cannot be evaluated. No production measurement or threshold is
+  selected until these observations are recorded.
+- **SC-011**: In deterministic layout tests using the smallest supported landscape viewport, both
+  supported landscape orientations keep the full face guide, all nine indicators, and the primary
+  action within the usable safe area without overlap, including the longest positioning,
+  countdown, and verification status messages.
+- **SC-012**: In deterministic overlay mapping tests, pupil markers use the same full-screen
+  aspect-fill bounds as the camera preview; each available pupil is mapped independently and a
+  missing pupil has no marker. The result remains aligned in both supported landscape orientations
+  without changing recognition thresholds.
+- **SC-013**: In deterministic layout tests for both supported landscape orientations, the enlarged
+  oval, eight arrows, center crosshair, title row, instruction row, and primary action remain
+  visible at the shortest supported viewport, with the arrows outside the oval and the action
+  clear of the targets.
 - **SC-004**: In a deterministic test suite, 100% of launches with a usable profile route to the
   board, and 100% of launches with an absent or incompatible profile route to calibration.
 - **SC-005**: On a physical iPhone, live verification completes its nine prompted directions in

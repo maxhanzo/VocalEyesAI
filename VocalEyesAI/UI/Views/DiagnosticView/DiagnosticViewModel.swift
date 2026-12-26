@@ -5,10 +5,22 @@ struct DiagnosticVerificationReport: Identifiable, Sendable {
     let id = UUID()
     let step: Int
     let expected: CalibrationTarget
+    let framesReceived: Int
+    let measurementsExcludedForMovement: Int
     let fullImageRecognized: CalibrationTarget?
+    let fullImageStableResult: CalibrationTarget?
+    let fullImageClassificationCounts: [CalibrationTarget: Int]
+    let fullImageUsableMeasurements: Int
     let fullImageUnavailableCount: Int
+    let fullImageMean: DiagnosticMeasurement?
+    let fullImageNearestDirections: [CalibrationTarget]
     let eyeRelativeRecognized: CalibrationTarget?
+    let eyeRelativeStableResult: CalibrationTarget?
+    let eyeRelativeClassificationCounts: [CalibrationTarget: Int]
+    let eyeRelativeUsableMeasurements: Int
     let eyeRelativeUnavailableCount: Int
+    let eyeRelativeMean: DiagnosticMeasurement?
+    let eyeRelativeNearestDirections: [CalibrationTarget]
 }
 
 @MainActor
@@ -67,6 +79,47 @@ final class DiagnosticViewModel {
     var canVerify: Bool { phase == .readyForVerification }
     var fullImageLiveText: String { liveText(for: latestFrame?.fullImage) }
     var eyeRelativeLiveText: String { liveText(for: latestFrame?.eyeRelative) }
+    var requestedDirectionText: String {
+        phase == .ready || phase == .capturing ? target.rawValue : prompt.rawValue
+    }
+    var fullImageClassificationText: String {
+        classify(latestFrame?.fullImage, strategy: .fullImagePupilMidpoint)
+    }
+    var eyeRelativeClassificationText: String {
+        classify(latestFrame?.eyeRelative, strategy: .eyeRelativePupilPosition)
+    }
+    var fullImageDisplacementText: String {
+        displacementText(for: latestFrame?.fullImage)
+    }
+    var eyeRelativeDisplacementText: String {
+        displacementText(for: latestFrame?.eyeRelative)
+    }
+    var fullImageNearestDirectionsText: String {
+        nearestTargets(for: latestFrame?.fullImage, strategy: .fullImagePupilMidpoint)
+            .map(\.displayName)
+            .joined(separator: ", ")
+            .ifEmpty("none")
+    }
+    var eyeRelativeNearestDirectionsText: String {
+        nearestTargets(for: latestFrame?.eyeRelative, strategy: .eyeRelativePupilPosition)
+            .map(\.displayName)
+            .joined(separator: ", ")
+            .ifEmpty("none")
+    }
+    var measurementAvailabilityText: String {
+        guard !captureResults.isEmpty else { return "Awaiting calibration: no labeled captures yet." }
+        return "Measurement availability — full-image: \(latestFrame?.fullImage == nil ? "unavailable" : "available"); eye-relative: \(latestFrame?.eyeRelative == nil ? "unavailable" : "available")."
+    }
+    var firstFailingStageText: String {
+        switch latestFrame?.observation.status {
+        case .faceNotDetected: "First failing stage: face detection."
+        case .faceOutsideGuide: "First failing stage: face positioning."
+        case .eyeLandmarksUnavailable: "First failing stage: eye landmarks."
+        case .excessiveHeadMovement: "First failing stage: head stability."
+        case .awaitingCalibration: "First failing stage: calibration labels are absent."
+        default: "First failing stage: none observed."
+        }
+    }
 
     var captureSummary: String {
         "\(captureResults.count) of \(CalibrationTarget.allCases.count) labeled captures"
@@ -202,16 +255,46 @@ final class DiagnosticViewModel {
         DiagnosticVerificationReport(
             step: verificationIndex + 1,
             expected: expected,
+            framesReceived: result.framesReceived,
+            measurementsExcludedForMovement: result.movementExcludedCount,
             fullImageRecognized: nearestTarget(
                 for: result.fullImageSamples,
                 strategy: .fullImagePupilMidpoint
             ),
+            fullImageStableResult: stableTarget(
+                for: result.fullImageSamples,
+                strategy: .fullImagePupilMidpoint
+            ),
+            fullImageClassificationCounts: classificationCounts(
+                for: result.fullImageSamples,
+                strategy: .fullImagePupilMidpoint
+            ),
+            fullImageUsableMeasurements: result.fullImageSamples.count,
             fullImageUnavailableCount: result.fullImageUnavailableCount,
+            fullImageMean: mean(of: result.fullImageSamples),
+            fullImageNearestDirections: nearestTargets(
+                for: mean(of: result.fullImageSamples),
+                strategy: .fullImagePupilMidpoint
+            ),
             eyeRelativeRecognized: nearestTarget(
                 for: result.eyeRelativeSamples,
                 strategy: .eyeRelativePupilPosition
             ),
-            eyeRelativeUnavailableCount: result.eyeRelativeUnavailableCount
+            eyeRelativeStableResult: stableTarget(
+                for: result.eyeRelativeSamples,
+                strategy: .eyeRelativePupilPosition
+            ),
+            eyeRelativeClassificationCounts: classificationCounts(
+                for: result.eyeRelativeSamples,
+                strategy: .eyeRelativePupilPosition
+            ),
+            eyeRelativeUsableMeasurements: result.eyeRelativeSamples.count,
+            eyeRelativeUnavailableCount: result.eyeRelativeUnavailableCount,
+            eyeRelativeMean: mean(of: result.eyeRelativeSamples),
+            eyeRelativeNearestDirections: nearestTargets(
+                for: mean(of: result.eyeRelativeSamples),
+                strategy: .eyeRelativePupilPosition
+            )
         )
     }
 
@@ -229,6 +312,71 @@ final class DiagnosticViewModel {
             distance(from: sampleMean, to: mean(of: lhs.value, strategy: strategy))
                 < distance(from: sampleMean, to: mean(of: rhs.value, strategy: strategy))
         }?.key
+    }
+
+    private func classificationCounts(
+        for samples: [DiagnosticMeasurement],
+        strategy: DiagnosticMeasurementStrategy
+    ) -> [CalibrationTarget: Int] {
+        var counts: [CalibrationTarget: Int] = [:]
+        for sample in samples {
+            if let target = nearestTarget(for: [sample], strategy: strategy) {
+                counts[target, default: 0] += 1
+            }
+        }
+        return counts
+    }
+
+    private func stableTarget(
+        for samples: [DiagnosticMeasurement],
+        strategy: DiagnosticMeasurementStrategy
+    ) -> CalibrationTarget? {
+        var previous: CalibrationTarget?
+        var consecutive = 0
+        for sample in samples {
+            guard let target = nearestTarget(for: [sample], strategy: strategy) else {
+                previous = nil
+                consecutive = 0
+                continue
+            }
+            if previous == target {
+                consecutive += 1
+            } else {
+                previous = target
+                consecutive = 1
+            }
+            if consecutive >= 3 {
+                return target
+            }
+        }
+        return nil
+    }
+
+    private func mean(of samples: [DiagnosticMeasurement]) -> DiagnosticMeasurement? {
+        guard !samples.isEmpty else { return nil }
+        return DiagnosticMeasurement(
+            x: samples.map(\.x).reduce(0, +) / Double(samples.count),
+            y: samples.map(\.y).reduce(0, +) / Double(samples.count)
+        )
+    }
+
+    private func nearestTargets(
+        for measurement: DiagnosticMeasurement?,
+        strategy: DiagnosticMeasurementStrategy
+    ) -> [CalibrationTarget] {
+        guard let measurement else { return [] }
+        return captureResults
+            .map { target, result in
+                (target, distance(from: measurement, to: mean(of: result, strategy: strategy)))
+            }
+            .sorted { $0.1 < $1.1 }
+            .prefix(2)
+            .map(\.0)
+    }
+
+    private func displacementText(for measurement: DiagnosticMeasurement?) -> String {
+        guard let measurement else { return "unavailable" }
+        return String(format: "horizontal %+.2f, vertical %+.2f", measurement.x, measurement.y)
     }
 
     private func mean(
@@ -249,8 +397,23 @@ final class DiagnosticViewModel {
         hypot(lhs.x - rhs.x, lhs.y - rhs.y)
     }
 
+    private func classify(
+        _ measurement: DiagnosticMeasurement?,
+        strategy: DiagnosticMeasurementStrategy
+    ) -> String {
+        guard let measurement else { return "unavailable" }
+        guard !captureResults.isEmpty else { return "awaiting calibration" }
+        return nearestTarget(for: [measurement], strategy: strategy)?.rawValue ?? "unavailable"
+    }
+
     private func liveText(for measurement: DiagnosticMeasurement?) -> String {
         guard let measurement else { return "unavailable" }
         return String(format: "x %.2f, y %.2f", measurement.x, measurement.y)
+    }
+}
+
+private extension String {
+    func ifEmpty(_ fallback: String) -> String {
+        isEmpty ? fallback : self
     }
 }

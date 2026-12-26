@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import UIKit
 import Vision
 
 enum DiagnosticMeasurementStrategy: String, CaseIterable, Sendable {
@@ -8,19 +9,23 @@ enum DiagnosticMeasurementStrategy: String, CaseIterable, Sendable {
     case eyeRelativePupilPosition = "Eye-relative pupil position"
 }
 
-struct DiagnosticMeasurement: Sendable {
+struct DiagnosticMeasurement: Sendable, Equatable {
     let x: Double
     let y: Double
 }
 
 struct DiagnosticFrame: Sendable {
     let timestamp: Date
-    let fullImage: DiagnosticMeasurement?
-    let eyeRelative: DiagnosticMeasurement?
+    let observation: CameraPreviewFrame
+
+    var fullImage: DiagnosticMeasurement? { observation.fullImageMeasurement }
+    var eyeRelative: DiagnosticMeasurement? { observation.eyeRelativeMeasurement }
 }
 
 struct DiagnosticWindowResult: Sendable {
     let target: CalibrationTarget
+    let framesReceived: Int
+    let movementExcludedCount: Int
     let fullImageSamples: [DiagnosticMeasurement]
     let fullImageUnavailableCount: Int
     let eyeRelativeSamples: [DiagnosticMeasurement]
@@ -34,13 +39,20 @@ protocol DiagnosticMeasuring: Sendable {
     func finishWindow() async throws -> DiagnosticWindowResult
 }
 
-final class DiagnosticMeasurementService: NSObject, DiagnosticMeasuring, @unchecked Sendable {
+final class DiagnosticMeasurementService: NSObject, DiagnosticMeasuring, CameraPreviewProviding, @unchecked Sendable {
     private let captureQueue = DispatchQueue(label: "com.uedasoft.vocaleyes.diagnostic-camera", qos: .userInitiated)
     private let session = AVCaptureSession()
     private let videoOutput = AVCaptureVideoDataOutput()
+    private(set) var previewLayer: AVCaptureVideoPreviewLayer
     private var isConfigured = false
     private var streamContinuation: AsyncStream<DiagnosticFrame>.Continuation?
     private var activeWindow: ActiveWindow?
+
+    override init() {
+        previewLayer = AVCaptureVideoPreviewLayer(session: session)
+        super.init()
+        previewLayer.videoGravity = .resizeAspectFill
+    }
 
     func startStream() async throws -> AsyncStream<DiagnosticFrame> {
         try await requestCameraAccess()
@@ -53,7 +65,8 @@ final class DiagnosticMeasurementService: NSObject, DiagnosticMeasuring, @unchec
                         self.streamContinuation = streamContinuation
                         streamContinuation.onTermination = { @Sendable [weak self] _ in self?.stop() }
                     }
-                    self.session.startRunning()
+                    self.updatePreviewConnection()
+                    if !self.session.isRunning { self.session.startRunning() }
                     continuation.resume(returning: stream)
                 } catch {
                     continuation.resume(throwing: error)
@@ -98,6 +111,8 @@ final class DiagnosticMeasurementService: NSObject, DiagnosticMeasuring, @unchec
                 self.activeWindow = nil
                 continuation.resume(returning: DiagnosticWindowResult(
                     target: window.target,
+                    framesReceived: window.framesReceived,
+                    movementExcludedCount: window.movementExcludedCount,
                     fullImageSamples: window.fullImageSamples,
                     fullImageUnavailableCount: window.fullImageUnavailableCount,
                     eyeRelativeSamples: window.eyeRelativeSamples,
@@ -109,17 +124,14 @@ final class DiagnosticMeasurementService: NSObject, DiagnosticMeasuring, @unchec
 
     private func requestCameraAccess() async throws {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .authorized:
-            return
+        case .authorized: return
         case .notDetermined:
             let granted = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
                 AVCaptureDevice.requestAccess(for: .video) { continuation.resume(returning: $0) }
             }
             guard granted else { throw DiagnosticCameraError.permissionDenied }
-        case .denied, .restricted:
-            throw DiagnosticCameraError.permissionDenied
-        @unknown default:
-            throw DiagnosticCameraError.permissionDenied
+        case .denied, .restricted: throw DiagnosticCameraError.permissionDenied
+        @unknown default: throw DiagnosticCameraError.permissionDenied
         }
     }
 
@@ -142,77 +154,112 @@ final class DiagnosticMeasurementService: NSObject, DiagnosticMeasuring, @unchec
         isConfigured = true
     }
 
+    private func updatePreviewConnection() {
+        let videoOrientation: AVCaptureVideoOrientation = UIDevice.current.orientation == .landscapeLeft
+            ? .landscapeRight
+            : .landscapeLeft
+
+        if let connection = previewLayer.connection {
+            connection.videoOrientation = videoOrientation
+            if connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = true
+            }
+        }
+
+        if let connection = videoOutput.connection(with: .video) {
+            connection.videoOrientation = videoOrientation
+            if connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = false
+            }
+        }
+    }
+
     private func processFrame(_ sampleBuffer: CMSampleBuffer) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let imageSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
         let request = VNDetectFaceLandmarksRequest()
-        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .upMirrored, options: [:])
-        let frame: DiagnosticFrame
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        let observation: VNFaceObservation?
         do {
             try handler.perform([request])
-            frame = makeFrame(request.results?.first, imageSize: imageSize)
+            observation = request.results?.first
         } catch {
-            frame = DiagnosticFrame(timestamp: Date(), fullImage: nil, eyeRelative: nil)
+            observation = nil
         }
 
-        guard let window = activeWindow else {
-            streamContinuation?.yield(frame)
-            return
-        }
-        if let value = frame.fullImage {
-            window.fullImageSamples.append(value)
-        } else {
-            window.fullImageUnavailableCount += 1
-        }
-        if let value = frame.eyeRelative {
-            window.eyeRelativeSamples.append(value)
-        } else {
-            window.eyeRelativeUnavailableCount += 1
-        }
-        streamContinuation?.yield(frame)
-    }
-
-    private func makeFrame(_ observation: VNFaceObservation?, imageSize: CGSize) -> DiagnosticFrame {
-        guard let landmarks = observation?.landmarks,
-              let leftPupil = landmarks.leftPupil,
-              let rightPupil = landmarks.rightPupil,
-              let leftPoint = averagePoint(from: leftPupil, imageSize: imageSize),
-              let rightPoint = averagePoint(from: rightPupil, imageSize: imageSize) else {
-            return DiagnosticFrame(timestamp: Date(), fullImage: nil, eyeRelative: nil)
-        }
-
-        let leftX = (leftPoint.x / imageSize.width) * 2 - 1
-        let rightX = (rightPoint.x / imageSize.width) * 2 - 1
-        let leftY = 1 - (leftPoint.y / imageSize.height) * 2
-        let rightY = 1 - (rightPoint.y / imageSize.height) * 2
-        let fullImage = DiagnosticMeasurement(x: (leftX + rightX) / 2, y: (leftY + rightY) / 2)
+        let landmarks = observation?.landmarks
+        let leftEye = landmarks?.leftEye.flatMap { averagePoint(from: $0, imageSize: imageSize) }
+        let rightEye = landmarks?.rightEye.flatMap { averagePoint(from: $0, imageSize: imageSize) }
+        let leftPupil = landmarks?.leftPupil.flatMap { averagePoint(from: $0, imageSize: imageSize) }
+        let rightPupil = landmarks?.rightPupil.flatMap { averagePoint(from: $0, imageSize: imageSize) }
+        let fullImage = measurement(leftPupil, rightPupil)
         let eyeRelative = relativeMeasurement(
-            leftPupil: leftPupil, rightPupil: rightPupil,
-            leftEye: landmarks.leftEye, rightEye: landmarks.rightEye,
+            leftPupil: landmarks?.leftPupil,
+            rightPupil: landmarks?.rightPupil,
+            leftEye: landmarks?.leftEye,
+            rightEye: landmarks?.rightEye,
             imageSize: imageSize
         )
-        return DiagnosticFrame(timestamp: Date(), fullImage: fullImage, eyeRelative: eyeRelative)
+        let faceBounds = observation.map {
+            NormalizedRect(x: $0.boundingBox.minX, y: $0.boundingBox.minY, width: $0.boundingBox.width, height: $0.boundingBox.height)
+        }
+        let frame = CameraObservationBuilder.makeFrame(
+            orientation: UIDevice.current.orientation == .landscapeLeft ? .landscapeLeft : .landscapeRight,
+            faceBounds: faceBounds,
+            leftEye: leftEye,
+            rightEye: rightEye,
+            leftPupil: leftPupil,
+            rightPupil: rightPupil,
+            fullImageMeasurement: fullImage,
+            eyeRelativeMeasurement: eyeRelative
+        )
+        let diagnosticFrame = DiagnosticFrame(timestamp: frame.timestamp, observation: frame)
+        if let window = activeWindow {
+            window.framesReceived += 1
+            if frame.status == .excessiveHeadMovement {
+                if diagnosticFrame.fullImage != nil { window.movementExcludedCount += 1 }
+                if diagnosticFrame.eyeRelative != nil { window.movementExcludedCount += 1 }
+            } else {
+                if let value = diagnosticFrame.fullImage {
+                    window.fullImageSamples.append(value)
+                } else {
+                    window.fullImageUnavailableCount += 1
+                }
+                if let value = diagnosticFrame.eyeRelative {
+                    window.eyeRelativeSamples.append(value)
+                } else {
+                    window.eyeRelativeUnavailableCount += 1
+                }
+            }
+        }
+        streamContinuation?.yield(diagnosticFrame)
+    }
+
+    private func measurement(_ left: NormalizedPoint?, _ right: NormalizedPoint?) -> DiagnosticMeasurement? {
+        guard let left, let right else { return nil }
+        return DiagnosticMeasurement(
+            x: ((left.x * 2 - 1) + (right.x * 2 - 1)) / 2,
+            y: ((1 - left.y * 2) + (1 - right.y * 2)) / 2
+        )
     }
 
     private func relativeMeasurement(
-        leftPupil: VNFaceLandmarkRegion2D,
-        rightPupil: VNFaceLandmarkRegion2D,
+        leftPupil: VNFaceLandmarkRegion2D?,
+        rightPupil: VNFaceLandmarkRegion2D?,
         leftEye: VNFaceLandmarkRegion2D?,
         rightEye: VNFaceLandmarkRegion2D?,
         imageSize: CGSize
     ) -> DiagnosticMeasurement? {
-        guard let leftEye, let rightEye,
-              let left = relativePupil(pupil: leftPupil, eye: leftEye, imageSize: imageSize),
-              let right = relativePupil(pupil: rightPupil, eye: rightEye, imageSize: imageSize) else { return nil }
+        guard let leftPupil, let rightPupil, let leftEye, let rightEye,
+              let left = relativePoint(pupil: leftPupil, eye: leftEye, imageSize: imageSize),
+              let right = relativePoint(pupil: rightPupil, eye: rightEye, imageSize: imageSize) else { return nil }
         return DiagnosticMeasurement(x: (left.x + right.x) / 2, y: (left.y + right.y) / 2)
     }
 
-    private func relativePupil(
-        pupil: VNFaceLandmarkRegion2D,
-        eye: VNFaceLandmarkRegion2D,
-        imageSize: CGSize
-    ) -> DiagnosticMeasurement? {
-        guard let pupilPoint = averagePoint(from: pupil, imageSize: imageSize), eye.pointCount > 0 else { return nil }
+    private func relativePoint(pupil: VNFaceLandmarkRegion2D, eye: VNFaceLandmarkRegion2D, imageSize: CGSize) -> DiagnosticMeasurement? {
+        guard let pupilPoint = averagePoint(from: pupil, imageSize: imageSize) else { return nil }
         let points = eye.pointsInImage(imageSize: imageSize)
         guard let minX = points.map(\.x).min(), let maxX = points.map(\.x).max(),
               let minY = points.map(\.y).min(), let maxY = points.map(\.y).max(),
@@ -223,12 +270,12 @@ final class DiagnosticMeasurementService: NSObject, DiagnosticMeasuring, @unchec
         )
     }
 
-    private func averagePoint(from region: VNFaceLandmarkRegion2D, imageSize: CGSize) -> CGPoint? {
+    private func averagePoint(from region: VNFaceLandmarkRegion2D, imageSize: CGSize) -> NormalizedPoint? {
         guard region.pointCount > 0 else { return nil }
         let points = region.pointsInImage(imageSize: imageSize)
         guard !points.isEmpty else { return nil }
         let sum = points.reduce(CGPoint.zero) { CGPoint(x: $0.x + $1.x, y: $0.y + $1.y) }
-        return CGPoint(x: sum.x / CGFloat(points.count), y: sum.y / CGFloat(points.count))
+        return NormalizedPoint(x: Double(sum.x / CGFloat(points.count) / imageSize.width), y: Double(sum.y / CGFloat(points.count) / imageSize.height))
     }
 }
 
@@ -240,14 +287,13 @@ extension DiagnosticMeasurementService: AVCaptureVideoDataOutputSampleBufferDele
 
 private final class ActiveWindow {
     let target: CalibrationTarget
+    var framesReceived = 0
+    var movementExcludedCount = 0
     var fullImageSamples: [DiagnosticMeasurement] = []
     var fullImageUnavailableCount = 0
     var eyeRelativeSamples: [DiagnosticMeasurement] = []
     var eyeRelativeUnavailableCount = 0
-
-    init(target: CalibrationTarget) {
-        self.target = target
-    }
+    init(target: CalibrationTarget) { self.target = target }
 }
 
 enum DiagnosticCameraError: LocalizedError {
