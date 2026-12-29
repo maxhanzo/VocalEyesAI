@@ -228,15 +228,18 @@ profile fixtures and simulated failures, with relaunch behavior additionally che
 - **FR-008**: When capture is unusable or tracking is lost, the app MUST show a visible
   explanation and a next action such as retrying, restoring camera access, or canceling.
 - **FR-009**: After all nine targets have accepted captures, the app MUST provide a fixed
-  nine-step live verification sequence whose order differs from the calibration sequence. The
+  nine-step live verification sequence in this order: left, right, up, down, center, upper-left,
+  upper-right, lower-left, lower-right. This order differs from the calibration capture order.
+  The
   recognizer MUST verify the current candidate profile on both first-run setup and recalibration;
   it MUST NOT verify the previously saved profile when a replacement candidate is being tested.
 - **FR-010**: For each verification step, the app MUST record the prompted direction separately
   from the recognized direction; the recognized direction MUST be derived solely from current
   live gaze input and MUST NOT be copied from or forced toward the prompt.
 - **FR-010a**: When the recognized direction does not match the prompted direction, the app MUST
-  let the caregiver retry that step without restarting the verification sequence or changing the
-  remaining step order.
+  let the caregiver retry that step or advance to the next prompt without restarting the
+  verification sequence. Advancing MUST leave the unresolved prompt pending and MUST NOT block
+  testing later directions.
 - **FR-010b**: The app MUST count a verification direction as verified only after the live
   recognizer reports a stable match for that prompt; a mismatch or unavailable tracking MUST
   leave that direction pending while preserving other successful matches.
@@ -258,6 +261,13 @@ profile fixtures and simulated failures, with relaunch behavior additionally che
   without a stable direction, including insufficient evidence for center; and `unavailable`
   means no valid current tracking sample is available because camera, face, or landmark input is
   missing or interrupted.
+- **FR-011b**: After each caregiver-started attempt, the app MUST show the requested direction
+  and exactly one observed outcome: `stable match`, `stable mismatch` with the detected direction,
+  or `inconclusive`. The expected prompt MUST remain outside the recognizer.
+- **FR-011c**: After the first four cardinal prompts (left, right, up, and down) have each had
+  an attempt, the app MUST show a compact summary with one result per cardinal direction.
+  Successful matches MUST remain verified when a pending direction is revisited, and the summary
+  MUST remain separate from the all-nine acceptance gate.
 - **FR-012**: After the verification acceptance rule succeeds, the app MUST provide an
   `Accept Calibration` action that only the caregiver operates, and MUST save the candidate
   profile locally only after that action.
@@ -351,6 +361,25 @@ profile fixtures and simulated failures, with relaunch behavior additionally che
   the trailing side. The instruction MUST occupy a separate row below the title. Capture prompts
   MUST use human-readable text such as `Look upper right.`; verification MUST show a separate line
   such as `Detected: lower right`, or `Detected: no stable direction` when no stable result exists.
+- **FR-039**: DiagnosticView MUST retain one completed-hold row per verification attempt. Each
+  row MUST show the requested target, the nine-direction and five-direction outcomes, usable and
+  received sample counts, the positioning status recorded during that hold, and the actual reason
+  for any inconclusive result. Both outcomes MUST be computed from the same hold samples and the
+  same labeled candidate profile; the prompt MUST remain outside both classifiers.
+- **FR-040**: DiagnosticView MUST expose the eye-relative distances from a held measurement to
+  the calibrated left and up references so a left-to-up confusion can be compared before any
+  threshold change. Capture and verification MUST use the same axis order, orientation, and
+  target labels for that comparison.
+- **FR-041**: The development-only DiagnosticView MUST provide an `Export Diagnostic Session`
+  action through the iOS share sheet. The exported, versioned JSON MUST contain only aggregate
+  calibration captures and completed or failed verification attempts, preserving each attempt
+  before Retry or Next changes the active state. Each attempt MUST identify the candidate revision,
+  calibration reference summaries, requested target, active measurement strategy, coordinate
+  convention, classifier settings, frame and exclusion counts, same-unit verification measurements,
+  nine- and five-direction outcomes, top-two score meanings, provisional winner counts, longest
+  stable run, required stability rule, and final decision reason. Frames, landmark traces, raw eye
+  crops, and composed or spoken messages MUST NOT be exported; session data remains in memory until
+  the caregiver explicitly exports it.
 
 ### Key Entities
 
@@ -409,12 +438,23 @@ profile fixtures and simulated failures, with relaunch behavior additionally che
   oval, eight arrows, center crosshair, title row, instruction row, and primary action remain
   visible at the shortest supported viewport, with the arrows outside the oval and the action
   clear of the targets.
+- **SC-014**: In deterministic Diagnostic tests, four completed holds remain visible together;
+  each row contains requested target, nine-direction result, five-direction result, usable/
+  received counts, positioning status, and an inconclusive reason when applicable. The reports
+  use the same samples and candidate references for both direction sets.
+- **SC-015**: In a deterministic export test, a completed left-prompt hold classified as up remains
+  in the versioned JSON after the caregiver advances to the next prompt, and its candidate revision
+  and calibration reference are unchanged and independently identifiable from the next prompt.
 - **SC-004**: In a deterministic test suite, 100% of launches with a usable profile route to the
   board, and 100% of launches with an absent or incompatible profile route to calibration.
-- **SC-005**: On a physical iPhone, live verification completes its nine prompted directions in
-  an order different from calibration, displays the recognized direction from current gaze, and
+- **SC-005**: On a physical iPhone, live verification begins with left, right, up, and down,
+  then continues with center, upper-left, upper-right, lower-left, and lower-right; it displays
+  the recognized direction from current gaze and
   visibly reports tracking loss when the eyes are not recognized; each direction remains pending
   until a stable live match occurs, and requested-target prompts alone never cause acceptance.
+- **SC-005b**: In deterministic verification tests, the first four prompts can produce left and
+  right stable matches, an up stable mismatch detected as down, and an inconclusive down attempt;
+  the compact summary shows all four outcomes and `Accept Calibration` remains unavailable.
 - **SC-005a**: In deterministic verification tests, three consecutive mismatches for one prompt
   produce one unreliable-direction warning, show both directions, do not enable acceptance, and
   are cleared by a stable targeted retry; tracking-loss attempts do not increment the mismatch

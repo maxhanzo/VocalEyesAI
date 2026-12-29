@@ -311,6 +311,26 @@ private struct CalibrationInstructionOverlay: View {
                         .minimumScaleFactor(0.8)
                         .shadow(color: .black.opacity(0.7), radius: 3)
                 }
+
+                Text("Attempt: " + viewModel.verificationOutcomeText)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.82))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .shadow(color: .black.opacity(0.7), radius: 3)
+
+                if viewModel.showsCardinalVerificationSummary {
+                    VStack(spacing: 1) {
+                        Text("Cardinal summary")
+                            .font(.caption2.weight(.semibold))
+                        ForEach(viewModel.cardinalVerificationSummary) { entry in
+                            Text("\(entry.target.displayName): \(entry.displayText)")
+                                .font(.caption2)
+                        }
+                    }
+                    .foregroundStyle(.white.opacity(0.88))
+                    .shadow(color: .black.opacity(0.7), radius: 3)
+                }
             } else if !viewModel.statusMessage.isEmpty {
                 Text(viewModel.statusMessage)
                     .font(.caption)
@@ -421,11 +441,20 @@ private struct CalibrationActionDock: View {
                 .buttonStyle(.borderedProminent)
             }
         case .verificationReady:
-            Button("Verify / Retry") {
-                viewModel.primaryAction()
+            HStack(spacing: 8) {
+                Button(viewModel.verificationOutcome == nil ? "Verify" : "Retry") {
+                    viewModel.primaryAction()
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+
+                Button("Next") {
+                    viewModel.advanceVerification()
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.bordered)
+                .disabled(!viewModel.canAdvanceVerification)
             }
-            .font(.caption.weight(.semibold))
-            .buttonStyle(.borderedProminent)
         case .verifying:
             Text("Verifying live direction…")
                 .font(.callout.bold())

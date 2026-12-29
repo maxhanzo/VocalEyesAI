@@ -346,13 +346,10 @@ final class CameraCalibrationCaptureService: NSObject, CalibrationCapturing, Cam
         guard let leftPupil, let rightPupil, let leftEye, let rightEye,
               let leftPoint = normalizedAveragePoint(from: leftPupil, imageSize: imageSize),
               let rightPoint = normalizedAveragePoint(from: rightPupil, imageSize: imageSize),
-              let leftBounds = normalizedBounds(of: leftEye, imageSize: imageSize),
-              let rightBounds = normalizedBounds(of: rightEye, imageSize: imageSize) else {
+              let left = relativePoint(leftPoint, eye: leftEye, imageSize: imageSize),
+              let right = relativePoint(rightPoint, eye: rightEye, imageSize: imageSize) else {
             return nil
         }
-
-        let left = relativePoint(leftPoint, in: leftBounds)
-        let right = relativePoint(rightPoint, in: rightBounds)
         return DiagnosticMeasurement(
             x: (left.x + right.x) / 2,
             y: (left.y + right.y) / 2
@@ -375,11 +372,32 @@ final class CameraCalibrationCaptureService: NSObject, CalibrationCapturing, Cam
 
     private func relativePoint(
         _ point: NormalizedPoint,
-        in bounds: NormalizedRect
-    ) -> NormalizedPoint {
-        NormalizedPoint(
-            x: (point.x - bounds.x) / bounds.width * 2 - 1,
-            y: 1 - (point.y - bounds.y) / bounds.height * 2
+        eye: VNFaceLandmarkRegion2D,
+        imageSize: CGSize
+    ) -> NormalizedPoint? {
+        let corners = eye.pointsInImage(imageSize: imageSize)
+        guard let imageLeft = corners.min(by: { $0.x < $1.x }),
+              let imageRight = corners.max(by: { $0.x < $1.x }) else {
+            return nil
+        }
+
+        let axisX = (imageRight.x - imageLeft.x) / imageSize.width
+        let axisY = (imageRight.y - imageLeft.y) / imageSize.height
+        let eyeWidth = hypot(axisX, axisY)
+        guard eyeWidth > 0 else { return nil }
+
+        let unitX = axisX / eyeWidth
+        let unitY = axisY / eyeWidth
+        let centerX = (imageLeft.x + imageRight.x) / 2 / imageSize.width
+        let centerY = (imageLeft.y + imageRight.y) / 2 / imageSize.height
+        let deltaX = point.x - centerX
+        let deltaY = point.y - centerY
+        let horizontal = deltaX * unitX + deltaY * unitY
+        let vertical = -deltaX * unitY + deltaY * unitX
+
+        return NormalizedPoint(
+            x: horizontal / eyeWidth * 2,
+            y: vertical / eyeWidth * 2
         )
     }
 }

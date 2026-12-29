@@ -102,13 +102,37 @@ struct CalibrationVerificationResult: Equatable, Sendable {
     var matches: Bool { detected == requested }
 }
 
+struct CalibrationCandidateScore: Equatable, Sendable {
+    let target: CalibrationTarget
+    let distance: Double
+}
+
 struct CalibrationCandidateRecognizer: Sendable {
     let captures: [CalibrationCapture]
 
+    func rankedCandidates(_ measurement: DiagnosticMeasurement) -> [CalibrationCandidateScore] {
+        captures
+            .map { capture in
+                CalibrationCandidateScore(
+                    target: capture.target,
+                    distance: sqrt(squaredDistance(measurement, capture))
+                )
+            }
+            .sorted { $0.distance < $1.distance }
+    }
+
     func classify(_ measurement: DiagnosticMeasurement) -> CalibrationTarget? {
-        captures.min { lhs, rhs in
-            squaredDistance(measurement, lhs) < squaredDistance(measurement, rhs)
-        }?.target
+        rankedCandidates(measurement).first?.target
+    }
+
+    func classifyCandidate(
+        _ measurement: DiagnosticMeasurement,
+        ambiguityDistance: Double = 0.05
+    ) -> CalibrationTarget? {
+        let ranked = rankedCandidates(measurement)
+        guard let winner = ranked.first else { return nil }
+        guard let runnerUp = ranked.dropFirst().first else { return winner.target }
+        return runnerUp.distance - winner.distance < ambiguityDistance ? nil : winner.target
     }
 
     func evaluate(requested: CalibrationTarget, measurement: DiagnosticMeasurement?) -> CalibrationVerificationResult {

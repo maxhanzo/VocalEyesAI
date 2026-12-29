@@ -1,12 +1,106 @@
 import Foundation
 import Observation
 
+enum DiagnosticRingLightCondition: String, CaseIterable, Sendable {
+    case off = "Ring light off"
+    case on = "Ring light on"
+}
+
+struct DiagnosticCandidateScoreRecord: Codable, Sendable {
+    let target: String
+    let distance: Double
+    let meaning: String
+}
+
+struct DiagnosticCalibrationReferenceRecord: Codable, Sendable {
+    let target: String
+    let candidateRevision: Int
+    let fullImageMean: DiagnosticMeasurement?
+    let eyeRelativeMean: DiagnosticMeasurement?
+    let fullImageSpread: Double?
+    let eyeRelativeSpread: Double?
+    let fullImageValidSamples: Int
+    let eyeRelativeValidSamples: Int
+}
+
+struct DiagnosticCaptureRecord: Codable, Identifiable, Sendable {
+    let id: UUID
+    let target: String
+    let candidateRevision: Int
+    let outcome: String
+    let reason: String?
+    let framesReceived: Int
+    let positioningStatus: String
+    let fullImageUsableMeasurements: Int
+    let eyeRelativeUsableMeasurements: Int
+}
+
+struct DiagnosticVerificationExportRecord: Codable, Identifiable, Sendable {
+    let id: UUID
+    let step: Int
+    let requestedTarget: String
+    let candidateRevision: Int
+    let ringLightCondition: String
+    let positioningStatus: String
+    let framesReceived: Int
+    let movementExcludedCount: Int
+    let fullImageNineDirectionOutcome: String?
+    let fullImageFiveDirectionOutcome: String?
+    let eyeRelativeNineDirectionOutcome: String?
+    let eyeRelativeFiveDirectionOutcome: String?
+    let fullImageUsableMeasurements: Int
+    let eyeRelativeUsableMeasurements: Int
+    let fullImageUnavailableCount: Int
+    let eyeRelativeUnavailableCount: Int
+    let fullImageMean: DiagnosticMeasurement?
+    let eyeRelativeMean: DiagnosticMeasurement?
+    let fullImageTopTwoCandidateScores: [DiagnosticCandidateScoreRecord]
+    let eyeRelativeTopTwoCandidateScores: [DiagnosticCandidateScoreRecord]
+    let fullImageProvisionalWinnerCounts: [String: Int]
+    let eyeRelativeProvisionalWinnerCounts: [String: Int]
+    let fullImageLongestStableRun: Int
+    let eyeRelativeLongestStableRun: Int
+    let requiredStabilitySamples: Int
+    let requiredStabilityDuration: String
+    let fullImageFinalDecisionReason: String
+    let eyeRelativeFinalDecisionReason: String
+    let eyeRelativeLeftUpComparison: String
+    let calibrationReferences: [DiagnosticCalibrationReferenceRecord]
+}
+
+struct DiagnosticFailedVerificationRecord: Codable, Identifiable, Sendable {
+    let id: UUID
+    let step: Int
+    let requestedTarget: String
+    let candidateRevision: Int
+    let positioningStatus: String
+    let framesReceived: Int
+    let reason: String
+    let calibrationReferences: [DiagnosticCalibrationReferenceRecord]
+}
+
+struct DiagnosticSessionExport: Codable, Sendable {
+    let schemaVersion: String
+    let exportedAt: Date
+    let activeMeasurementStrategies: [String]
+    let coordinateConventions: [String: String]
+    let classifierSettings: [String: String]
+    let candidateRevision: Int
+    let calibrationCaptures: [DiagnosticCaptureRecord]
+    let verificationAttempts: [DiagnosticVerificationExportRecord]
+    let failedVerificationAttempts: [DiagnosticFailedVerificationRecord]
+}
+
 struct DiagnosticVerificationReport: Identifiable, Sendable {
     let id = UUID()
     let step: Int
     let expected: CalibrationTarget
+    let ringLightCondition: DiagnosticRingLightCondition
     let framesReceived: Int
+    let positioningStatus: TrackingStatus
     let measurementsExcludedForMovement: Int
+    let fullImageNineDirectionResult: CalibrationTarget?
+    let fullImageFiveDirectionResult: CalibrationTarget?
     let fullImageRecognized: CalibrationTarget?
     let fullImageStableResult: CalibrationTarget?
     let fullImageClassificationCounts: [CalibrationTarget: Int]
@@ -14,6 +108,9 @@ struct DiagnosticVerificationReport: Identifiable, Sendable {
     let fullImageUnavailableCount: Int
     let fullImageMean: DiagnosticMeasurement?
     let fullImageNearestDirections: [CalibrationTarget]
+    let fullImageStabilityExplanation: String
+    let fullImageCandidateScores: String
+    let fullImageInconclusiveReason: String
     let eyeRelativeRecognized: CalibrationTarget?
     let eyeRelativeStableResult: CalibrationTarget?
     let eyeRelativeClassificationCounts: [CalibrationTarget: Int]
@@ -21,6 +118,19 @@ struct DiagnosticVerificationReport: Identifiable, Sendable {
     let eyeRelativeUnavailableCount: Int
     let eyeRelativeMean: DiagnosticMeasurement?
     let eyeRelativeNearestDirections: [CalibrationTarget]
+    let eyeRelativeStabilityExplanation: String
+    let eyeRelativeCandidateScores: String
+    let eyeRelativeNineDirectionResult: CalibrationTarget?
+    let eyeRelativeFiveDirectionResult: CalibrationTarget?
+    let eyeRelativeInconclusiveReason: String
+    let eyeRelativeLeftUpComparison: String
+    let candidateRevision: Int
+    let calibrationReferences: [DiagnosticCalibrationReferenceRecord]
+    let fullImageTopTwoCandidateScores: [DiagnosticCandidateScoreRecord]
+    let eyeRelativeTopTwoCandidateScores: [DiagnosticCandidateScoreRecord]
+    let fullImageLongestStableRun: Int
+    let eyeRelativeLongestStableRun: Int
+    let requiredStabilitySamples: Int
 }
 
 @MainActor
@@ -39,17 +149,26 @@ final class DiagnosticViewModel {
     private var streamTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
     private var captureResults: [CalibrationTarget: DiagnosticWindowResult] = [:]
+    private var candidateRevision = 0
     private let verificationOrder: [CalibrationTarget] = [
         .upperRight, .left, .lowerLeft, .center, .up,
         .lowerRight, .right, .upperLeft, .down
     ]
+    private let ringLightOrder: [CalibrationTarget] = [.upperRight, .lowerRight, .right]
+    private let fiveDirectionTargets: [CalibrationTarget] = [.left, .right, .up, .down, .center]
+    private var activeVerificationOrder: [CalibrationTarget] = []
 
+    private(set) var ringLightCondition: DiagnosticRingLightCondition = .off
     private(set) var phase: Phase = .ready
     private(set) var targetIndex = 0
     private(set) var verificationIndex = 0
     private(set) var statusMessage = "Diagnostic is ready."
     private(set) var latestFrame: DiagnosticFrame?
+    private(set) var latestAttemptLeftEyeCrop: DiagnosticEyeCrop?
+    private(set) var latestAttemptRightEyeCrop: DiagnosticEyeCrop?
     private(set) var reports: [DiagnosticVerificationReport] = []
+    private(set) var captureHistory: [DiagnosticCaptureRecord] = []
+    private(set) var failedVerificationAttempts: [DiagnosticFailedVerificationRecord] = []
     private(set) var mismatchRecords: [String] = []
 
     init(
@@ -58,6 +177,7 @@ final class DiagnosticViewModel {
     ) {
         self.service = service
         self.announcer = announcer
+        self.activeVerificationOrder = verificationOrder
     }
 
     var target: CalibrationTarget {
@@ -65,18 +185,19 @@ final class DiagnosticViewModel {
     }
 
     var prompt: CalibrationTarget {
-        verificationOrder[verificationIndex]
+        activeVerificationOrder[verificationIndex]
     }
 
     var progressText: String {
         if phase == .readyForVerification || phase == .verifying || phase == .complete {
-            return "Verification \(min(verificationIndex + 1, verificationOrder.count)) of \(verificationOrder.count)"
+            return "Verification \(min(verificationIndex + 1, activeVerificationOrder.count)) of \(activeVerificationOrder.count)"
         }
         return "Capture \(targetIndex + 1) of \(CalibrationTarget.allCases.count)"
     }
 
     var canCapture: Bool { phase == .ready }
     var canVerify: Bool { phase == .readyForVerification }
+    var canRunRingLightExperiment: Bool { phase == .readyForVerification || phase == .complete }
     var fullImageLiveText: String { liveText(for: latestFrame?.fullImage) }
     var eyeRelativeLiveText: String { liveText(for: latestFrame?.eyeRelative) }
     var requestedDirectionText: String {
@@ -106,6 +227,12 @@ final class DiagnosticViewModel {
             .joined(separator: ", ")
             .ifEmpty("none")
     }
+    var fullImageCandidateScoresText: String {
+        candidateScoreText(for: latestFrame?.fullImage, strategy: .fullImagePupilMidpoint)
+    }
+    var eyeRelativeCandidateScoresText: String {
+        candidateScoreText(for: latestFrame?.eyeRelative, strategy: .eyeRelativePupilPosition)
+    }
     var measurementAvailabilityText: String {
         guard !captureResults.isEmpty else { return "Awaiting calibration: no labeled captures yet." }
         return "Measurement availability — full-image: \(latestFrame?.fullImage == nil ? "unavailable" : "available"); eye-relative: \(latestFrame?.eyeRelative == nil ? "unavailable" : "available")."
@@ -123,6 +250,46 @@ final class DiagnosticViewModel {
 
     var captureSummary: String {
         "\(captureResults.count) of \(CalibrationTarget.allCases.count) labeled captures"
+    }
+
+    var canExportSession: Bool {
+        !captureHistory.isEmpty || !reports.isEmpty
+    }
+
+    func exportSessionData() throws -> Data {
+        let export = DiagnosticSessionExport(
+            schemaVersion: "diagnostic-session.v1",
+            exportedAt: Date(),
+            activeMeasurementStrategies: DiagnosticMeasurementStrategy.allCases.map(\.rawValue),
+            coordinateConventions: [
+                "x": "horizontal user-relative displacement; positive is right",
+                "y": "vertical user-relative displacement; positive is down",
+                "fullImagePupilMidpoint": "normalized camera image midpoint with y inverted",
+                "eyeRelativePupilPosition": "pupil relative to eye-corner axis, scaled by eye width; preview mirroring is not applied"
+            ],
+            classifierSettings: [
+                "candidateDistance": "Euclidean distance in normalized measurement units; lower is closer",
+                "stability": "three consecutive provisional winners",
+                "stabilityDuration": "three consecutive samples; wall-clock duration depends on camera frame cadence",
+                "ambiguity": "0.05 normalized distance gap is reported as ambiguous",
+                "prompt": "requested target is recorded separately and never supplied to either classifier"
+            ],
+            candidateRevision: candidateRevision,
+            calibrationCaptures: captureHistory,
+            verificationAttempts: reports.map(exportRecord(for:)),
+            failedVerificationAttempts: failedVerificationAttempts
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(export)
+    }
+
+    func exportSessionFile() throws -> URL {
+        let filename = "VocalEyesAI-Diagnostic-Session-v1-" + String(Int(Date().timeIntervalSince1970)) + ".json"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        try exportSessionData().write(to: url, options: .atomic)
+        return url
     }
 
     func start() {
@@ -173,6 +340,20 @@ final class DiagnosticViewModel {
 
                 let result = try await service.finishWindow()
                 captureResults[target] = result
+                candidateRevision += 1
+                captureHistory.append(
+                    DiagnosticCaptureRecord(
+                        id: UUID(),
+                        target: target.displayName,
+                        candidateRevision: candidateRevision,
+                        outcome: "completed",
+                        reason: nil,
+                        framesReceived: result.framesReceived,
+                        positioningStatus: result.positioningStatus.rawValue,
+                        fullImageUsableMeasurements: result.fullImageSamples.count,
+                        eyeRelativeUsableMeasurements: result.eyeRelativeSamples.count
+                    )
+                )
 
                 if captureResults.count == CalibrationTarget.allCases.count {
                     phase = .readyForVerification
@@ -185,6 +366,19 @@ final class DiagnosticViewModel {
                     announcer.announce(CalibrationTarget.allCases[targetIndex].instruction)
                 }
             } catch {
+                captureHistory.append(
+                    DiagnosticCaptureRecord(
+                        id: UUID(),
+                        target: target.displayName,
+                        candidateRevision: candidateRevision,
+                        outcome: "failed",
+                        reason: error.localizedDescription,
+                        framesReceived: 0,
+                        positioningStatus: latestFrame?.observation.status.rawValue ?? TrackingStatus.awaitingCalibration.rawValue,
+                        fullImageUsableMeasurements: 0,
+                        eyeRelativeUsableMeasurements: 0
+                    )
+                )
                 phase = .ready
                 statusMessage = error.localizedDescription
                 service.stop()
@@ -192,12 +386,29 @@ final class DiagnosticViewModel {
         }
     }
 
+    func setRingLightCondition(_ condition: DiagnosticRingLightCondition) {
+        guard phase != .verifying else { return }
+        ringLightCondition = condition
+    }
+
     func beginVerification() {
         guard canVerify else { return }
+        activeVerificationOrder = verificationOrder
         reports = []
         mismatchRecords = []
         verificationIndex = 0
         phase = .verifying
+        runVerificationStep()
+    }
+
+    func beginRingLightComparison() {
+        guard canRunRingLightExperiment else { return }
+        activeVerificationOrder = ringLightOrder
+        reports = []
+        mismatchRecords = []
+        verificationIndex = 0
+        phase = .verifying
+        statusMessage = "Ring-light check: hold each requested direction steadily."
         runVerificationStep()
     }
 
@@ -213,6 +424,8 @@ final class DiagnosticViewModel {
                 await announcer.announceAndWait(expected.instruction)
                 try await Task.sleep(nanoseconds: 1_500_000_000)
                 let result = try await service.finishWindow()
+                latestAttemptLeftEyeCrop = result.leftEyeCrop
+                latestAttemptRightEyeCrop = result.rightEyeCrop
                 let report = makeReport(result: result, expected: expected)
                 reports.append(report)
 
@@ -227,7 +440,7 @@ final class DiagnosticViewModel {
                     )
                 }
 
-                if verificationIndex == verificationOrder.count - 1 {
+                if verificationIndex == activeVerificationOrder.count - 1 {
                     phase = .complete
                     statusMessage = "Fresh verification complete. Review accuracy and prompt mismatches separately."
                 } else {
@@ -236,6 +449,18 @@ final class DiagnosticViewModel {
                     phase = .readyForVerification
                 }
             } catch {
+                failedVerificationAttempts.append(
+                    DiagnosticFailedVerificationRecord(
+                        id: UUID(),
+                        step: verificationIndex + 1,
+                        requestedTarget: expected.displayName,
+                        candidateRevision: candidateRevision,
+                        positioningStatus: latestFrame?.observation.status.rawValue ?? TrackingStatus.awaitingCalibration.rawValue,
+                        framesReceived: 0,
+                        reason: error.localizedDescription,
+                        calibrationReferences: calibrationReferenceRecords()
+                    )
+                )
                 phase = .readyForVerification
                 statusMessage = error.localizedDescription
             }
@@ -255,8 +480,20 @@ final class DiagnosticViewModel {
         DiagnosticVerificationReport(
             step: verificationIndex + 1,
             expected: expected,
+            ringLightCondition: ringLightCondition,
             framesReceived: result.framesReceived,
+            positioningStatus: result.positioningStatus,
             measurementsExcludedForMovement: result.movementExcludedCount,
+            fullImageNineDirectionResult: nearestTarget(
+                for: result.fullImageSamples,
+                strategy: .fullImagePupilMidpoint,
+                allowedTargets: CalibrationTarget.allCases
+            ),
+            fullImageFiveDirectionResult: nearestTarget(
+                for: result.fullImageSamples,
+                strategy: .fullImagePupilMidpoint,
+                allowedTargets: fiveDirectionTargets
+            ),
             fullImageRecognized: nearestTarget(
                 for: result.fullImageSamples,
                 strategy: .fullImagePupilMidpoint
@@ -274,6 +511,21 @@ final class DiagnosticViewModel {
             fullImageMean: mean(of: result.fullImageSamples),
             fullImageNearestDirections: nearestTargets(
                 for: mean(of: result.fullImageSamples),
+                strategy: .fullImagePupilMidpoint
+            ),
+            fullImageStabilityExplanation: stabilityExplanation(
+                for: result.fullImageSamples,
+                unavailableCount: result.fullImageUnavailableCount,
+                strategy: .fullImagePupilMidpoint
+            ),
+            fullImageCandidateScores: candidateScoreText(
+                for: mean(of: result.fullImageSamples),
+                strategy: .fullImagePupilMidpoint
+            ),
+            fullImageInconclusiveReason: inconclusiveReason(
+                for: result.fullImageSamples,
+                unavailableCount: result.fullImageUnavailableCount,
+                movementExcludedCount: result.movementExcludedCount,
                 strategy: .fullImagePupilMidpoint
             ),
             eyeRelativeRecognized: nearestTarget(
@@ -294,13 +546,161 @@ final class DiagnosticViewModel {
             eyeRelativeNearestDirections: nearestTargets(
                 for: mean(of: result.eyeRelativeSamples),
                 strategy: .eyeRelativePupilPosition
-            )
+            ),
+            eyeRelativeStabilityExplanation: stabilityExplanation(
+                for: result.eyeRelativeSamples,
+                unavailableCount: result.eyeRelativeUnavailableCount,
+                strategy: .eyeRelativePupilPosition
+            ),
+            eyeRelativeCandidateScores: candidateScoreText(
+                for: mean(of: result.eyeRelativeSamples),
+                strategy: .eyeRelativePupilPosition
+            ),
+            eyeRelativeNineDirectionResult: nearestTarget(
+                for: result.eyeRelativeSamples,
+                strategy: .eyeRelativePupilPosition,
+                allowedTargets: CalibrationTarget.allCases
+            ),
+            eyeRelativeFiveDirectionResult: nearestTarget(
+                for: result.eyeRelativeSamples,
+                strategy: .eyeRelativePupilPosition,
+                allowedTargets: fiveDirectionTargets
+            ),
+            eyeRelativeInconclusiveReason: inconclusiveReason(
+                for: result.eyeRelativeSamples,
+                unavailableCount: result.eyeRelativeUnavailableCount,
+                movementExcludedCount: result.movementExcludedCount,
+                strategy: .eyeRelativePupilPosition
+            ),
+            eyeRelativeLeftUpComparison: referenceComparison(
+                for: mean(of: result.eyeRelativeSamples),
+                strategy: .eyeRelativePupilPosition,
+                targets: [.left, .up]
+            ),
+            candidateRevision: candidateRevision,
+            calibrationReferences: calibrationReferenceRecords(),
+            fullImageTopTwoCandidateScores: topCandidateScores(
+                for: mean(of: result.fullImageSamples),
+                strategy: .fullImagePupilMidpoint
+            ),
+            eyeRelativeTopTwoCandidateScores: topCandidateScores(
+                for: mean(of: result.eyeRelativeSamples),
+                strategy: .eyeRelativePupilPosition
+            ),
+            fullImageLongestStableRun: longestStableRun(
+                for: result.fullImageSamples,
+                strategy: .fullImagePupilMidpoint
+            ),
+            eyeRelativeLongestStableRun: longestStableRun(
+                for: result.eyeRelativeSamples,
+                strategy: .eyeRelativePupilPosition
+            ),
+            requiredStabilitySamples: 3
         )
+    }
+
+    private func exportRecord(for report: DiagnosticVerificationReport) -> DiagnosticVerificationExportRecord {
+        DiagnosticVerificationExportRecord(
+            id: report.id,
+            step: report.step,
+            requestedTarget: report.expected.displayName,
+            candidateRevision: report.candidateRevision,
+            ringLightCondition: report.ringLightCondition.rawValue,
+            positioningStatus: report.positioningStatus.rawValue,
+            framesReceived: report.framesReceived,
+            movementExcludedCount: report.measurementsExcludedForMovement,
+            fullImageNineDirectionOutcome: report.fullImageNineDirectionResult?.displayName,
+            fullImageFiveDirectionOutcome: report.fullImageFiveDirectionResult?.displayName,
+            eyeRelativeNineDirectionOutcome: report.eyeRelativeNineDirectionResult?.displayName,
+            eyeRelativeFiveDirectionOutcome: report.eyeRelativeFiveDirectionResult?.displayName,
+            fullImageUsableMeasurements: report.fullImageUsableMeasurements,
+            eyeRelativeUsableMeasurements: report.eyeRelativeUsableMeasurements,
+            fullImageUnavailableCount: report.fullImageUnavailableCount,
+            eyeRelativeUnavailableCount: report.eyeRelativeUnavailableCount,
+            fullImageMean: report.fullImageMean,
+            eyeRelativeMean: report.eyeRelativeMean,
+            fullImageTopTwoCandidateScores: report.fullImageTopTwoCandidateScores,
+            eyeRelativeTopTwoCandidateScores: report.eyeRelativeTopTwoCandidateScores,
+            fullImageProvisionalWinnerCounts: report.fullImageClassificationCounts.reduce(into: [:]) { result, item in
+                result[item.key.displayName] = item.value
+            },
+            eyeRelativeProvisionalWinnerCounts: report.eyeRelativeClassificationCounts.reduce(into: [:]) { result, item in
+                result[item.key.displayName] = item.value
+            },
+            fullImageLongestStableRun: report.fullImageLongestStableRun,
+            eyeRelativeLongestStableRun: report.eyeRelativeLongestStableRun,
+            requiredStabilitySamples: report.requiredStabilitySamples,
+            requiredStabilityDuration: "three consecutive samples; wall-clock duration depends on camera frame cadence",
+            fullImageFinalDecisionReason: report.fullImageInconclusiveReason,
+            eyeRelativeFinalDecisionReason: report.eyeRelativeInconclusiveReason,
+            eyeRelativeLeftUpComparison: report.eyeRelativeLeftUpComparison,
+            calibrationReferences: report.calibrationReferences
+        )
+    }
+
+    private func calibrationReferenceRecords() -> [DiagnosticCalibrationReferenceRecord] {
+        CalibrationTarget.allCases.compactMap { target in
+            guard let result = captureResults[target] else { return nil }
+            return DiagnosticCalibrationReferenceRecord(
+                target: target.displayName,
+                candidateRevision: candidateRevision,
+                fullImageMean: mean(of: result.fullImageSamples),
+                eyeRelativeMean: mean(of: result.eyeRelativeSamples),
+                fullImageSpread: spread(of: result.fullImageSamples),
+                eyeRelativeSpread: spread(of: result.eyeRelativeSamples),
+                fullImageValidSamples: result.fullImageSamples.count,
+                eyeRelativeValidSamples: result.eyeRelativeSamples.count
+            )
+        }
+    }
+
+    private func topCandidateScores(
+        for measurement: DiagnosticMeasurement?,
+        strategy: DiagnosticMeasurementStrategy
+    ) -> [DiagnosticCandidateScoreRecord] {
+        guard let measurement else { return [] }
+        return captureResults
+            .map { target, result in
+                DiagnosticCandidateScoreRecord(
+                    target: target.displayName,
+                    distance: distance(from: measurement, to: mean(of: result, strategy: strategy)),
+                    meaning: "Euclidean distance from the hold mean to the calibrated \(strategy.rawValue) reference; lower is closer"
+                )
+            }
+            .sorted { $0.distance < $1.distance }
+            .prefix(2)
+            .map { $0 }
+    }
+
+    private func longestStableRun(
+        for samples: [DiagnosticMeasurement],
+        strategy: DiagnosticMeasurementStrategy
+    ) -> Int {
+        var previous: CalibrationTarget?
+        var current = 0
+        var longest = 0
+        for sample in samples {
+            guard let target = nearestTarget(for: [sample], strategy: strategy) else {
+                previous = nil
+                current = 0
+                continue
+            }
+            current = previous == target ? current + 1 : 1
+            previous = target
+            longest = max(longest, current)
+        }
+        return longest
+    }
+
+    private func spread(of samples: [DiagnosticMeasurement]) -> Double? {
+        guard let average = mean(of: samples) else { return nil }
+        return samples.map { distance(from: $0, to: average) }.max()
     }
 
     private func nearestTarget(
         for samples: [DiagnosticMeasurement],
-        strategy: DiagnosticMeasurementStrategy
+        strategy: DiagnosticMeasurementStrategy,
+        allowedTargets: [CalibrationTarget] = CalibrationTarget.allCases
     ) -> CalibrationTarget? {
         guard !samples.isEmpty else { return nil }
         let sampleMean = DiagnosticMeasurement(
@@ -308,10 +708,52 @@ final class DiagnosticViewModel {
             y: samples.map(\.y).reduce(0, +) / Double(samples.count)
         )
 
-        return captureResults.min { lhs, rhs in
+        return captureResults.filter { allowedTargets.contains($0.key) }.min { lhs, rhs in
             distance(from: sampleMean, to: mean(of: lhs.value, strategy: strategy))
                 < distance(from: sampleMean, to: mean(of: rhs.value, strategy: strategy))
         }?.key
+    }
+
+    private func inconclusiveReason(
+        for samples: [DiagnosticMeasurement],
+        unavailableCount: Int,
+        movementExcludedCount: Int,
+        strategy: DiagnosticMeasurementStrategy
+    ) -> String {
+        let stable = stableTarget(for: samples, strategy: strategy)
+        guard stable == nil else { return "none; stable result available" }
+        if samples.isEmpty && movementExcludedCount > 0 {
+            return "no usable measurements; movement excluded " + String(movementExcludedCount) + " frame-strategy observations"
+        }
+        if samples.isEmpty {
+            return unavailableCount > 0
+                ? "no usable measurements; " + String(unavailableCount) + " unavailable"
+                : "no usable measurements"
+        }
+        return stabilityExplanation(
+            for: samples,
+            unavailableCount: unavailableCount,
+            strategy: strategy
+        )
+    }
+
+    private func referenceComparison(
+        for measurement: DiagnosticMeasurement?,
+        strategy: DiagnosticMeasurementStrategy,
+        targets: [CalibrationTarget]
+    ) -> String {
+        guard let measurement else { return "measurement unavailable" }
+        return targets.map { target in
+            guard let reference = captureResults[target] else {
+                return "\(target.displayName) reference unavailable"
+            }
+            let point = mean(of: reference, strategy: strategy)
+            return "\(target.displayName) ref \(format(point)), distance \(String(format: "%.3f", distance(from: measurement, to: point)))"
+        }.joined(separator: "; ")
+    }
+
+    private func format(_ measurement: DiagnosticMeasurement) -> String {
+        String(format: "(%+.3f, %+.3f)", measurement.x, measurement.y)
     }
 
     private func classificationCounts(
@@ -350,6 +792,66 @@ final class DiagnosticViewModel {
             }
         }
         return nil
+    }
+
+    private func candidateScoreText(
+        for measurement: DiagnosticMeasurement?,
+        strategy: DiagnosticMeasurementStrategy
+    ) -> String {
+        guard let measurement else { return "unavailable" }
+        return captureResults
+            .map { target, result in
+                let distance = distance(from: measurement, to: mean(of: result, strategy: strategy))
+                return (target.displayName, distance)
+            }
+            .sorted { $0.1 < $1.1 }
+            .prefix(2)
+            .map { "\($0.0) score \(String(format: "%.3f", $0.1))" }
+            .joined(separator: ", ")
+    }
+
+    private func stabilityExplanation(
+        for samples: [DiagnosticMeasurement],
+        unavailableCount: Int,
+        strategy: DiagnosticMeasurementStrategy
+    ) -> String {
+        guard !samples.isEmpty else {
+            return unavailableCount > 0
+                ? "Inconclusive: no usable measurements (unavailable: \(unavailableCount))."
+                : "Inconclusive: no usable measurements."
+        }
+        let counts = classificationCounts(for: samples, strategy: strategy)
+        let ambiguousCount = samples.filter { sample in
+            let distances = captureResults.values
+                .map { distance(from: sample, to: mean(of: $0, strategy: strategy)) }
+                .sorted()
+            return distances.count > 1 && distances[1] - distances[0] < 0.05
+        }.count
+        var previous: CalibrationTarget?
+        var run = 0
+        var longest = 0
+        var longestTarget: CalibrationTarget?
+        for sample in samples {
+            guard let target = nearestTarget(for: [sample], strategy: strategy) else {
+                previous = nil
+                run = 0
+                continue
+            }
+            run = previous == target ? run + 1 : 1
+            previous = target
+            if run > longest {
+                longest = run
+                longestTarget = target
+            }
+        }
+        let winner = counts.max { $0.value < $1.value }?.key.displayName ?? "none"
+        guard longest >= 3, let longestTarget else {
+            let reason = ambiguousCount > 0
+                ? "ambiguous candidates in \(ambiguousCount) measurements"
+                : "winner changed during the hold"
+            return "Inconclusive: \(samples.count) usable measurements; most common \(winner); \(reason); longest stable run \(longest) (need 3)."
+        }
+        return "Stable \(longestTarget.displayName) after \(longest) consecutive measurements."
     }
 
     private func mean(of samples: [DiagnosticMeasurement]) -> DiagnosticMeasurement? {

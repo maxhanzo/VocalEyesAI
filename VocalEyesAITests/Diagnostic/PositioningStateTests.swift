@@ -155,6 +155,26 @@ final class PositioningStateTests: XCTestCase {
         XCTAssertTrue(completedResult?.matches == true)
     }
 
+    func testCandidateClassifierDistinguishesSmallVerticalDiagonalOffsetsAndAmbiguity() {
+        let captures = [
+            CalibrationCapture(target: .center, validSampleCount: 1, meanX: 0, meanY: 0, dispersion: 0),
+            CalibrationCapture(target: .right, validSampleCount: 1, meanX: 0.80, meanY: 0, dispersion: 0),
+            CalibrationCapture(target: .upperRight, validSampleCount: 1, meanX: 0.80, meanY: 0.12, dispersion: 0),
+            CalibrationCapture(target: .lowerRight, validSampleCount: 1, meanX: 0.80, meanY: -0.12, dispersion: 0),
+            CalibrationCapture(target: .left, validSampleCount: 1, meanX: -0.80, meanY: 0, dispersion: 0),
+            CalibrationCapture(target: .up, validSampleCount: 1, meanX: 0, meanY: 0.80, dispersion: 0),
+            CalibrationCapture(target: .down, validSampleCount: 1, meanX: 0, meanY: -0.80, dispersion: 0),
+            CalibrationCapture(target: .upperLeft, validSampleCount: 1, meanX: -0.80, meanY: 0.12, dispersion: 0),
+            CalibrationCapture(target: .lowerLeft, validSampleCount: 1, meanX: -0.80, meanY: -0.12, dispersion: 0)
+        ]
+        let recognizer = CalibrationCandidateRecognizer(captures: captures)
+
+        XCTAssertEqual(recognizer.classifyCandidate(DiagnosticMeasurement(x: 0.80, y: 0.12)), .upperRight)
+        XCTAssertEqual(recognizer.classifyCandidate(DiagnosticMeasurement(x: 0.80, y: -0.12)), .lowerRight)
+        XCTAssertNil(recognizer.classifyCandidate(DiagnosticMeasurement(x: 0.80, y: 0.06)))
+        XCTAssertEqual(recognizer.rankedCandidates(DiagnosticMeasurement(x: 0.80, y: 0.12)).prefix(2).map { $0.target }, [.upperRight, .right])
+    }
+
     func testHeadMovementIsProvisionalAndDistinct() {
         let moved = CameraObservationBuilder.makeFrame(
             faceBounds: NormalizedRect(x: 0.55, y: 0.28, width: 0.3, height: 0.42),

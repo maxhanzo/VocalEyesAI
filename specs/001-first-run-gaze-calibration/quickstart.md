@@ -32,18 +32,24 @@ Run the configured test target and verify:
    unchanged before acceptance, and does not silently fall back to A.
 7. A prompt of up plus stable recognized input of left records one mismatch and does not change
    the recognized result to up.
-8. Center is a stable intentional center result; neutral is valid tracking without a stable
+8. Verification prompts begin in the cardinal-first order left, right, up, down. After each
+   attempt, the caregiver can retry or advance; advancing an inconclusive or mismatched prompt
+   leaves it pending and does not block the next cardinal direction.
+9. After the down attempt, the compact cardinal summary shows one result each for left, right,
+   up, and down. For example, left/right stable match, up stable mismatch detected as down, and
+   down inconclusive leave Accept Calibration unavailable.
+10. Center is a stable intentional center result; neutral is valid tracking without a stable
    direction; unavailable has no valid current tracking sample.
-9. Tracking loss is unavailable/inconclusive, not a mismatch, and cannot enable acceptance.
-10. Three consecutive mismatches mark one prompt unreliable; a stable targeted retry clears it.
-11. `Accept Calibration` is unavailable until all nine prompts have stable matches.
-12. First-run acceptance saves the candidate profile locally and supports a retry with an
+11. Tracking loss is unavailable/inconclusive, not a mismatch, and cannot enable acceptance.
+12. Three consecutive mismatches mark one prompt unreliable; a stable targeted retry clears it.
+13. `Accept Calibration` is unavailable until all nine prompts have stable matches.
+14. First-run acceptance saves the candidate profile locally and supports a retry with an
     actionable message if the initial save fails.
-13. Canceled/failed replacement and failed replacement save preserve the previous profile and
+15. Canceled/failed replacement and failed replacement save preserve the previous profile and
    return an actionable failure to the caregiver.
-14. Missing, corrupt, incomplete, or incompatible profiles route to calibration; usable profiles
+16. Missing, corrupt, incomplete, or incompatible profiles route to calibration; usable profiles
     route to the board.
-15. The GA joystick regression remains unchanged: Up → confirm → Right → confirm produces G;
+17. The GA joystick regression remains unchanged: Up → confirm → Right → confirm produces G;
     Upper-left → confirm → Left → confirm produces A, with expected highlights and reset after
     each letter.
 
@@ -119,8 +125,19 @@ record the confusion and leave the production choice open.
 9. Repeat with a successful replacement and confirm it is used after relaunch.
 10. Run the GA joystick sequence and record joystick regression evidence separately from camera
    evidence.
+11. In development Diagnostic, complete at least one labeled capture and one verification hold.
+    Tap **Export Diagnostic Session**, choose **Save to Files** in the iOS share sheet, and retain
+    the `VocalEyesAI-Diagnostic-Session-v1-<timestamp>.json` file. Confirm that the JSON contains
+    aggregate measurements, candidate revisions, calibration references, both classifier outcomes,
+    and failed or inconclusive attempts, but no frames, landmark traces, eye crops, or messages.
 
 ## Evidence record
+
+In Diagnostic, complete four holds and confirm every completed hold remains in the history with
+requested target, nine-direction result, five-direction result, usable/received counts,
+positioning status, and the actual inconclusive reason. For a left hold, compare the eye-relative
+mean with the calibrated left and up references; record both coordinates and distances before
+changing thresholds. Confirm that the same hold samples feed both direction comparisons.
 
 For each run record device model, OS version, orientation, measurement candidate, threshold set,
 target order, valid-sample rate, dispersion, stable-match latency, confusion pairs, tracking-loss

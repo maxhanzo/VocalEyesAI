@@ -1,6 +1,31 @@
 import Foundation
 import Observation
 
+enum CalibrationVerificationOutcome: Equatable, Sendable {
+    case stableMatch
+    case stableMismatch(CalibrationTarget)
+    case inconclusive
+
+    var displayText: String {
+        switch self {
+        case .stableMatch:
+            return "stable match"
+        case .stableMismatch(let detected):
+            return "stable mismatch (detected \(detected.displayName))"
+        case .inconclusive:
+            return "inconclusive"
+        }
+    }
+}
+
+struct CalibrationVerificationSummaryEntry: Identifiable, Equatable, Sendable {
+    let target: CalibrationTarget
+    let outcome: CalibrationVerificationOutcome?
+
+    var id: CalibrationTarget { target }
+    var displayText: String { outcome?.displayText ?? "pending" }
+}
+
 @MainActor
 @Observable
 final class CalibrationViewModel {
@@ -28,6 +53,8 @@ final class CalibrationViewModel {
     private(set) var liveGazeTarget: CalibrationTarget?
     private(set) var lastVerificationTarget: CalibrationTarget?
     private(set) var verifiedDirections: Set<CalibrationTarget> = []
+    private(set) var verificationOutcomes: [CalibrationTarget: CalibrationVerificationOutcome] = [:]
+    private(set) var showsCardinalVerificationSummary = false
     private(set) var latestFrame = CameraPreviewFrame.awaitingCalibration
 
     private var captureTask: Task<Void, Never>?
@@ -42,6 +69,12 @@ final class CalibrationViewModel {
     private var verificationOrderIndex = 0
     private var stableDetectedTarget: CalibrationTarget?
     private var stableDetectedTargetCount = 0
+
+    static let cardinalVerificationOrder: [CalibrationTarget] = [.left, .right, .up, .down]
+    static let verificationOrder: [CalibrationTarget] = [
+        .left, .right, .up, .down, .center,
+        .upperLeft, .upperRight, .lowerLeft, .lowerRight
+    ]
 
     let captureStartDelay: TimeInterval = 0.5
     let captureEndDelayBeforeDone: TimeInterval = 0.2
@@ -68,10 +101,6 @@ final class CalibrationViewModel {
 
     private var missingTargets: [CalibrationTarget] {
         distinctTargets.filter { target in !captures.contains { $0.target == target } }
-    }
-
-    private var verificationOrder: [CalibrationTarget] {
-        [.upperRight, .left, .lowerLeft, .center, .up, .lowerRight, .right, .upperLeft, .down]
     }
 
     var currentTarget: CalibrationTarget { plan.steps[stepIndex] }
@@ -109,7 +138,7 @@ final class CalibrationViewModel {
         case .positioning: "CONFIRM POSITION"
         case .ready: "GO"
         case .waitingForNext: "NEXT MISSING TARGET"
-        case .verificationReady: verifiedDirections.isEmpty ? "START VERIFICATION" : "VERIFY / RETRY"
+        case .verificationReady: verificationOutcome == nil ? "START VERIFICATION" : "VERIFY / RETRY"
         case .verificationComplete: "ACCEPT CALIBRATION"
         case .accepted: "ENTER COMMUNICATION"
         case .verifying: "VERIFYING…"
@@ -129,15 +158,21 @@ final class CalibrationViewModel {
     }
 
     var canRepeatCurrentStep: Bool { phase == .waitingForNext }
+    private(set) var verificationOutcome: CalibrationVerificationOutcome?
+    var canAdvanceVerification: Bool {
+        phase == .verificationReady && verificationOutcome != nil
+    }
+    var cardinalVerificationSummary: [CalibrationVerificationSummaryEntry] {
+        Self.cardinalVerificationOrder.map {
+            CalibrationVerificationSummaryEntry(target: $0, outcome: verificationOutcomes[$0])
+        }
+    }
+    var verificationOutcomeText: String {
+        verificationOutcome?.displayText ?? "awaiting attempt"
+    }
     var verificationStatusText: String {
         guard let requestedVerificationTarget else { return "Verification is ready." }
-        let detected: String
-        if latestFrame.status == .excessiveHeadMovement || stableDetectedTargetCount < 3 {
-            detected = "no stable direction"
-        } else {
-            detected = stableDetectedTarget?.rawValue ?? "no stable direction"
-        }
-        return "Requested: \(requestedVerificationTarget.rawValue). Detected: \(detected). Verified \(verifiedDirections.count) of \(distinctTargets.count)."
+        return "Requested: \(requestedVerificationTarget.displayName). Outcome: \(verificationOutcomeText). Verified \(verifiedDirections.count) of \(distinctTargets.count)."
     }
     var isTrackingUnavailable: Bool {
         latestFrame.status != .tracking || latestFrame.fullImageMeasurement == nil
@@ -188,6 +223,24 @@ final class CalibrationViewModel {
         case .verificationReady: beginVerificationAttempt()
         case .verificationComplete: acceptCandidate()
         case .accepted, .verifying, .countingDown, .capturing: break
+        }
+    }
+
+    func advanceVerification() {
+        guard phase == .verificationReady, verificationOutcome != nil else { return }
+        if let nextIndex = nextVerificationIndex() {
+            verificationOrderIndex = nextIndex
+            requestedVerificationTarget = Self.verificationOrder[nextIndex]
+            verificationOutcome = nil
+            detectedVerificationTarget = nil
+            liveGazeTarget = nil
+            lastVerificationTarget = nil
+            stableDetectedTarget = nil
+            stableDetectedTargetCount = 0
+            statusMessage = "Ready to verify \(requestedVerificationTarget!.displayName)."
+            announcer.announce(requestedVerificationTarget!.instruction)
+        } else {
+            statusMessage = "All prompts reviewed. Retry a pending direction."
         }
     }
 
@@ -274,6 +327,9 @@ final class CalibrationViewModel {
         liveGazeTarget = nil
         lastVerificationTarget = nil
         verifiedDirections = []
+        verificationOutcomes = [:]
+        verificationOutcome = nil
+        showsCardinalVerificationSummary = false
         verificationOrderIndex = 0
         latestFrame = .awaitingCalibration
         resetPreview()
@@ -358,11 +414,14 @@ final class CalibrationViewModel {
 
     private func beginCandidateVerification() {
         verificationOrderIndex = 0
-        requestedVerificationTarget = verificationOrder[verificationOrderIndex]
+        requestedVerificationTarget = Self.verificationOrder[verificationOrderIndex]
         detectedVerificationTarget = nil
         liveGazeTarget = nil
         lastVerificationTarget = nil
         verifiedDirections = []
+        verificationOutcomes = [:]
+        verificationOutcome = nil
+        showsCardinalVerificationSummary = false
         stableDetectedTarget = nil
         stableDetectedTargetCount = 0
         phase = .verificationReady
@@ -375,6 +434,7 @@ final class CalibrationViewModel {
         phase = .verifying
         detectedVerificationTarget = nil
         liveGazeTarget = nil
+        verificationOutcome = nil
         stableDetectedTarget = nil
         stableDetectedTargetCount = 0
         statusMessage = "Look at the requested target. Checking live input…"
@@ -413,27 +473,41 @@ final class CalibrationViewModel {
         detectedVerificationTarget = nil
         guard stableDetectedTargetCount >= 3, let detected = stableDetectedTarget else {
             lastVerificationTarget = nil
+            verificationOutcome = .inconclusive
+            verificationOutcomes[requested] = .inconclusive
+            if requested == .down { showsCardinalVerificationSummary = true }
             phase = .verificationReady
             statusMessage = "No stable direction. Keep the face positioned and retry."
             return
         }
         lastVerificationTarget = detected
         if detected == requested {
+            verificationOutcome = .stableMatch
+            verificationOutcomes[requested] = .stableMatch
             verifiedDirections.insert(requested)
+            if requested == .down { showsCardinalVerificationSummary = true }
             if verifiedDirections.count == distinctTargets.count {
                 phase = .verificationComplete
                 statusMessage = "All nine directions verified. Accept this calibration."
             } else {
-                verificationOrderIndex += 1
-                requestedVerificationTarget = verificationOrder[verificationOrderIndex]
                 phase = .verificationReady
-                statusMessage = "Verified \(verifiedDirections.count) of \(distinctTargets.count). Continue verification."
-                announcer.announce(requestedVerificationTarget!.instruction)
+                statusMessage = "Stable match for \(requested.displayName). Retry or advance."
             }
         } else {
+            verificationOutcome = .stableMismatch(detected)
+            verificationOutcomes[requested] = .stableMismatch(detected)
+            if requested == .down { showsCardinalVerificationSummary = true }
             phase = .verificationReady
             statusMessage = "Requested \(requested.rawValue), detected \(detected.rawValue). Retry this direction."
         }
+    }
+
+    private func nextVerificationIndex() -> Int? {
+        let next = verificationOrderIndex + 1
+        guard next < Self.verificationOrder.count else {
+            return Self.verificationOrder.firstIndex { !verifiedDirections.contains($0) }
+        }
+        return next
     }
 
 }
