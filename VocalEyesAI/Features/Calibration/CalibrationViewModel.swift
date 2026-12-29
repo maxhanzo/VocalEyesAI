@@ -69,6 +69,7 @@ final class CalibrationViewModel {
     private var verificationOrderIndex = 0
     private var stableDetectedTarget: CalibrationTarget?
     private var stableDetectedTargetCount = 0
+    private var verificationWinners: [CalibrationTarget] = []
 
     static let cardinalVerificationOrder: [CalibrationTarget] = [.left, .right, .up, .down]
     static let verificationOrder: [CalibrationTarget] = [
@@ -85,13 +86,25 @@ final class CalibrationViewModel {
         captureService: any CalibrationCapturing = MockCalibrationCaptureService(),
         observationService: any CameraObservationStreaming = MockCameraObservationService(),
         profileStore: any CalibrationProfileStoring = UserDefaultsCalibrationProfileStore(),
-        announcer: (any SpeechAnnouncing)? = nil
+        announcer: (any SpeechAnnouncing)? = nil,
+        initialCandidate: [CalibrationCapture] = [],
+        initialVerificationTarget: CalibrationTarget? = nil
     ) {
         self.plan = plan
         self.captureService = captureService
         self.observationService = observationService
         self.profileStore = profileStore
         self.announcer = announcer ?? SilentSpeechAnnouncer()
+        if !initialCandidate.isEmpty {
+            captures = initialCandidate
+            if let initialVerificationTarget,
+               let index = Self.verificationOrder.firstIndex(of: initialVerificationTarget) {
+                verificationOrderIndex = index
+                requestedVerificationTarget = initialVerificationTarget
+                phase = .verificationReady
+                statusMessage = "Ready to verify \(initialVerificationTarget.displayName)."
+            }
+        }
     }
 
     private var distinctTargets: [CalibrationTarget] {
@@ -175,7 +188,7 @@ final class CalibrationViewModel {
         return "Requested: \(requestedVerificationTarget.displayName). Outcome: \(verificationOutcomeText). Verified \(verifiedDirections.count) of \(distinctTargets.count)."
     }
     var isTrackingUnavailable: Bool {
-        latestFrame.status != .tracking || latestFrame.fullImageMeasurement == nil
+        latestFrame.status != .tracking || latestFrame.eyeRelativeMeasurement == nil
     }
 
     func startPositioning() {
@@ -336,7 +349,7 @@ final class CalibrationViewModel {
     }
 
     func profileWasSaved() -> Bool {
-        phase == .accepted && profileStore.load() != nil
+        phase == .accepted && profileStore.load()?.isCompatibleWithCurrentRecognizer == true
     }
 
     private func updateStatus(from frame: CameraPreviewFrame) {
@@ -424,6 +437,7 @@ final class CalibrationViewModel {
         showsCardinalVerificationSummary = false
         stableDetectedTarget = nil
         stableDetectedTargetCount = 0
+        verificationWinners = []
         phase = .verificationReady
         statusMessage = "All nine targets captured. Verify the live direction."
         announcer.announce("Verification. \(requestedVerificationTarget!.instruction)")
@@ -437,6 +451,7 @@ final class CalibrationViewModel {
         verificationOutcome = nil
         stableDetectedTarget = nil
         stableDetectedTargetCount = 0
+        verificationWinners = []
         statusMessage = "Look at the requested target. Checking live input…"
         announcer.announce(requestedVerificationTarget.instruction)
         verificationTask?.cancel()
@@ -449,29 +464,28 @@ final class CalibrationViewModel {
 
     private func updateVerificationRecognition(frame: CameraPreviewFrame) {
         guard frame.status == .tracking,
-              let measurement = frame.fullImageMeasurement,
+              let measurement = frame.eyeRelativeMeasurement,
               let candidate = CalibrationCandidateRecognizer(captures: captures).classify(measurement) else {
             detectedVerificationTarget = nil
             liveGazeTarget = nil
             stableDetectedTarget = nil
             stableDetectedTargetCount = 0
+            verificationWinners.removeAll()
             return
         }
         detectedVerificationTarget = candidate
-        liveGazeTarget = candidate
-        if stableDetectedTarget == candidate {
-            stableDetectedTargetCount += 1
-        } else {
-            stableDetectedTarget = candidate
-            stableDetectedTargetCount = 1
-        }
+        verificationWinners.append(candidate)
+        verificationWinners = Array(verificationWinners.suffix(CalibrationRollingStability.windowSamples))
+        stableDetectedTarget = CalibrationRollingStability.latestResult(from: verificationWinners)
+        liveGazeTarget = stableDetectedTarget
+        stableDetectedTargetCount = stableDetectedTarget == candidate ? CalibrationRollingStability.requiredSupport : 0
     }
 
     private func finishVerificationAttempt(requested: CalibrationTarget) {
         guard phase == .verifying else { return }
         liveGazeTarget = nil
         detectedVerificationTarget = nil
-        guard stableDetectedTargetCount >= 3, let detected = stableDetectedTarget else {
+        guard let detected = CalibrationRollingStability.latestResult(from: verificationWinners) else {
             lastVerificationTarget = nil
             verificationOutcome = .inconclusive
             verificationOutcomes[requested] = .inconclusive

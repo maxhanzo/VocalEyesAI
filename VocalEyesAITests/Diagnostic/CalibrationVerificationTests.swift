@@ -131,6 +131,24 @@ final class CalibrationVerificationTests: XCTestCase {
             eyeRelativeLongestStableRun: 42,
             requiredStabilitySamples: 3,
             requiredStabilityDuration: "three consecutive samples",
+            fullImageAmbiguousMeasurementCount: 0,
+            eyeRelativeAmbiguousMeasurementCount: 0,
+            fullImageSelectionRule: "hold mean ranking",
+            eyeRelativeSelectionRule: "hold mean ranking",
+            fullImageStableOutput: CalibrationTarget.up.displayName,
+            eyeRelativeStableOutput: CalibrationTarget.up.displayName,
+            caregiverFacingDecisionSource: "CalibrationViewModel.updateVerificationRecognition",
+            caregiverFacingDecisionRule: "full-image recognition with three consecutive winners",
+            caregiverFacingDecision: "not evaluated by Diagnostic",
+            profileAcceptanceRule: "all nine production directions must be stable matches",
+            fullImageFinalEightMean: DiagnosticMeasurement(x: 0, y: -0.8),
+            eyeRelativeFinalEightMean: DiagnosticMeasurement(x: 0, y: -0.7),
+            fullImageFinalEightWinnerCounts: [CalibrationTarget.up.displayName: 8],
+            eyeRelativeFinalEightWinnerCounts: [CalibrationTarget.up.displayName: 8],
+            fullImageFinalEightDistanceToDown: 1.6,
+            fullImageFinalEightDistanceToLowerLeft: 1.13,
+            eyeRelativeFinalEightDistanceToDown: 1.4,
+            eyeRelativeFinalEightDistanceToLowerLeft: 0.99,
             fullImageFinalDecisionReason: "stable mismatch",
             eyeRelativeFinalDecisionReason: "stable mismatch",
             eyeRelativeLeftUpComparison: "up reference was closer",
@@ -163,6 +181,24 @@ final class CalibrationVerificationTests: XCTestCase {
             eyeRelativeLongestStableRun: 0,
             requiredStabilitySamples: 3,
             requiredStabilityDuration: "three consecutive samples",
+            fullImageAmbiguousMeasurementCount: 0,
+            eyeRelativeAmbiguousMeasurementCount: 0,
+            fullImageSelectionRule: "hold mean ranking",
+            eyeRelativeSelectionRule: "hold mean ranking",
+            fullImageStableOutput: nil,
+            eyeRelativeStableOutput: nil,
+            caregiverFacingDecisionSource: "CalibrationViewModel.updateVerificationRecognition",
+            caregiverFacingDecisionRule: "full-image recognition with three consecutive winners",
+            caregiverFacingDecision: "not evaluated by Diagnostic",
+            profileAcceptanceRule: "all nine production directions must be stable matches",
+            fullImageFinalEightMean: nil,
+            eyeRelativeFinalEightMean: nil,
+            fullImageFinalEightWinnerCounts: [:],
+            eyeRelativeFinalEightWinnerCounts: [:],
+            fullImageFinalEightDistanceToDown: nil,
+            fullImageFinalEightDistanceToLowerLeft: nil,
+            eyeRelativeFinalEightDistanceToDown: nil,
+            eyeRelativeFinalEightDistanceToLowerLeft: nil,
             fullImageFinalDecisionReason: "awaiting attempt",
             eyeRelativeFinalDecisionReason: "awaiting attempt",
             eyeRelativeLeftUpComparison: "not evaluated",
@@ -177,7 +213,10 @@ final class CalibrationVerificationTests: XCTestCase {
             candidateRevision: 9,
             calibrationCaptures: [],
             verificationAttempts: [leftAttempt, nextPrompt],
-            failedVerificationAttempts: []
+            failedVerificationAttempts: [],
+            caregiverFacingDecisionSource: "CalibrationViewModel.updateVerificationRecognition",
+            caregiverFacingDecisionRule: "full-image recognition with three consecutive winners",
+            profileAcceptanceRule: "all nine production directions must be stable matches"
         )
 
         let data = try JSONEncoder().encode(session)
@@ -188,6 +227,41 @@ final class CalibrationVerificationTests: XCTestCase {
         XCTAssertEqual(decoded.verificationAttempts[0].candidateRevision, 9)
         XCTAssertEqual(decoded.verificationAttempts[1].requestedTarget, CalibrationTarget.right.displayName)
         XCTAssertEqual(decoded.verificationAttempts[0].calibrationReferences[0].target, CalibrationTarget.left.displayName)
+    }
+
+    func testRollingStableResultTransitionsAfterSustainedRight() {
+        let winners: [CalibrationTarget] = [
+            .center, .center, .center,
+            .right, .right, .right, .right, .right, .right, .right, .right
+        ]
+
+        XCTAssertEqual(
+            DiagnosticRollingStability.latestResult(from: winners),
+            .right
+        )
+    }
+
+    func testRollingStableResultKeepsCenterAfterBriefExcursion() {
+        let winners: [CalibrationTarget] = [
+            .center, .center, .center, .center, .center, .center, .center, .center,
+            .right, .right,
+            .center, .center, .center, .center, .center, .center, .center, .center
+        ]
+
+        XCTAssertEqual(
+            DiagnosticRollingStability.latestResult(from: winners),
+            .center
+        )
+    }
+
+    func testRollingStableResultIsInconclusiveWhenSupportIsAmbiguous() {
+        let winners: [CalibrationTarget] = [
+            .center, .right, .center, .right,
+            .center, .right, .center, .right,
+            .center, .right
+        ]
+
+        XCTAssertNil(DiagnosticRollingStability.latestResult(from: winners))
     }
 
     private func nearestCapture(
@@ -205,4 +279,103 @@ final class CalibrationVerificationTests: XCTestCase {
     private func distance(_ measurement: DiagnosticMeasurement, _ capture: CalibrationCapture) -> Double {
         hypot(measurement.x - capture.meanX, measurement.y - capture.meanY)
     }
+}
+
+@MainActor
+final class CalibrationViewModelEyeRelativeTests: XCTestCase {
+    func testCalibrationUsesEyeRelativeRollingOutputForLowerLeftVerification() async throws {
+        let captures = CalibrationTarget.allCases.map { target in
+            let point: (Double, Double) = switch target {
+            case .center: (0, 0)
+            case .left: (-1, 0)
+            case .right: (1, 0)
+            case .up: (0, -1)
+            case .down: (0, 1)
+            case .upperLeft: (-1, -1)
+            case .upperRight: (1, -1)
+            case .lowerLeft: (-1, 1)
+            case .lowerRight: (1, 1)
+            }
+            return CalibrationCapture(
+                target: target,
+                validSampleCount: 20,
+                meanX: point.0,
+                meanY: point.1,
+                dispersion: 0.02
+            )
+        }
+        let observationService = CalibrationVerificationObservationService()
+        let viewModel = CalibrationViewModel(
+            observationService: observationService,
+            announcer: SilentSpeechAnnouncer(),
+            initialCandidate: captures,
+            initialVerificationTarget: .lowerLeft
+        )
+
+        viewModel.startPositioning()
+        await Task.yield()
+        viewModel.primaryAction()
+
+        for _ in 0..<3 {
+            observationService.yield(measurement: DiagnosticMeasurement(x: 0, y: 0))
+        }
+        for _ in 0..<8 {
+            observationService.yield(measurement: DiagnosticMeasurement(x: -1, y: 1))
+        }
+
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(viewModel.liveGazeTarget, .lowerLeft)
+
+        try await Task.sleep(nanoseconds: 1_600_000_000)
+        XCTAssertEqual(viewModel.requestedVerificationTarget, .lowerLeft)
+        XCTAssertEqual(viewModel.lastVerificationTarget, .lowerLeft)
+        XCTAssertEqual(viewModel.verificationOutcome, .stableMatch)
+    }
+
+    func testLegacyFullImageProfileRequiresFreshCalibration() throws {
+        let legacyJSON = """
+        {"createdAt":"2026-01-01T00:00:00Z","captures":[],"previewRadius":0.85}
+        """.data(using: .utf8)!
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let legacy = try decoder.decode(CalibrationProfile.self, from: legacyJSON)
+
+        XCTAssertEqual(legacy.measurementStrategy, .fullImagePupilMidpoint)
+        XCTAssertFalse(legacy.isCompatibleWithCurrentRecognizer)
+
+        let current = CalibrationProfile(createdAt: Date(), captures: [], previewRadius: 0.85)
+        XCTAssertEqual(current.measurementStrategy, .eyeRelativePupilPosition)
+        XCTAssertTrue(current.isCompatibleWithCurrentRecognizer)
+    }
+}
+
+private final class CalibrationVerificationObservationService: CameraObservationStreaming, @unchecked Sendable {
+    private var continuation: AsyncStream<CameraPreviewFrame>.Continuation?
+
+    func startObservationStream() async throws -> AsyncStream<CameraPreviewFrame> {
+        AsyncStream { continuation in
+            self.continuation = continuation
+        }
+    }
+
+    func yield(measurement: DiagnosticMeasurement) {
+        continuation?.yield(
+            CameraObservationBuilder.makeFrame(
+                faceBounds: NormalizedRect(x: 0.35, y: 0.28, width: 0.3, height: 0.42),
+                leftEye: NormalizedPoint(x: 0.43, y: 0.48),
+                rightEye: NormalizedPoint(x: 0.57, y: 0.48),
+                leftPupil: NormalizedPoint(x: 0.44, y: 0.48),
+                rightPupil: NormalizedPoint(x: 0.56, y: 0.48),
+                fullImageMeasurement: nil,
+                eyeRelativeMeasurement: measurement
+            )
+        )
+    }
+
+    func stopObservationStream() {
+        continuation?.finish()
+        continuation = nil
+    }
+
+    func setRestingFaceReference(_ point: NormalizedPoint?) {}
 }

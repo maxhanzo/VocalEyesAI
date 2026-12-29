@@ -380,6 +380,18 @@ profile fixtures and simulated failures, with relaunch behavior additionally che
   stable run, required stability rule, and final decision reason. Frames, landmark traces, raw eye
   crops, and composed or spoken messages MUST NOT be exported; session data remains in memory until
   the caregiver explicitly exports it.
+- **FR-042**: After labeled captures exist, DiagnosticView MUST provide a development-only repeat
+  comparison that keeps the active candidate revision unchanged and records fresh left, center, and
+  right holds without recalibration. Each repeat row MUST show the hold mean and its original target
+  reference in the same units. The existing classifier thresholds MUST remain unchanged during this
+  comparison.
+- **FR-043**: Diagnostic live gaze and completed-attempt stable output MUST use a rolling temporal
+  rule that can replace an earlier direction when a new direction is sustained. The current
+  development rule is provisional: evaluate the latest eight usable samples and accept a direction
+  only when at least six provisional winners support it and the newest sample agrees. The UI MUST
+  cue the tester to hold steadily, score the settled interval, and report inconclusive when the
+  support criterion is not met. The requested prompt MUST remain outside scoring. The interval and
+  support values MUST be exported per attempt and remain subject to physical-device validation.
 
 ### Key Entities
 

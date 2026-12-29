@@ -119,11 +119,24 @@ struct DiagnosticView: View {
         VStack(spacing: 6) {
             Text("Requested: \(viewModel.requestedDirectionText)")
                 .font(.callout.bold())
-            Text("Live gaze — full image: \(viewModel.fullImageClassificationText) · eye-relative: \(viewModel.eyeRelativeClassificationText)")
+            Text("Hold steadily — rolling live gaze")
+                .font(.caption.bold())
+            Text("Full image: \(viewModel.fullImageRollingLiveText) · eye-relative: \(viewModel.eyeRelativeRollingLiveText)")
                 .font(.caption)
+            Text(viewModel.caregiverFacingDecisionText)
+                .font(.caption2)
             Text(viewModel.measurementAvailabilityText)
                 .font(.caption)
             Text(viewModel.firstFailingStageText).font(.caption)
+            if !viewModel.repeatComparisonSummaries.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Repeat comparison — revision remains active")
+                        .font(.caption.bold())
+                    ForEach(viewModel.repeatComparisonSummaries, id: \.self) { summary in
+                        Text(summary).font(.caption2)
+                    }
+                }
+            }
         }
         .foregroundStyle(.white)
         .multilineTextAlignment(.center)
@@ -144,6 +157,18 @@ struct DiagnosticView: View {
                 Button("GO") { viewModel.beginCapture() }.buttonStyle(.borderedProminent)
             } else {
                 Text("Camera window active").foregroundStyle(.secondary)
+            }
+            if viewModel.canRunRingLightExperiment {
+                Button("Repeat L/C/R") {
+                    viewModel.beginRepeatComparison()
+                }
+                .buttonStyle(.bordered)
+                .accessibilityHint("Records fresh left, center, and right holds without recalibration")
+                Button("Repeat Down / Lower Left") {
+                    viewModel.beginDownLowerLeftComparison()
+                }
+                .buttonStyle(.bordered)
+                .accessibilityHint("Records fresh down and lower-left holds without recalibration")
             }
             #if DEBUG
             Button("Export Diagnostic Session") {

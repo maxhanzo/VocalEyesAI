@@ -130,6 +130,14 @@ record the confusion and leave the production choice open.
     the `VocalEyesAI-Diagnostic-Session-v1-<timestamp>.json` file. Confirm that the JSON contains
     aggregate measurements, candidate revisions, calibration references, both classifier outcomes,
     and failed or inconclusive attempts, but no frames, landmark traces, eye crops, or messages.
+12. With the same labeled candidate still active, tap **Repeat L/C/R** and hold left, center, and
+    right in sequence. Confirm each completed row shows its fresh full-image and eye-relative mean
+    beside the original reference and that the candidate revision has not changed.
+13. During each hold, follow the **Hold steadily** cue. Diagnostic uses the latest eight usable
+    samples and requires six matching provisional winners for a rolling stable result; a brief
+    excursion should return to the prior stable direction, while an ambiguous hold remains
+    inconclusive. Treat these interval and support values as provisional until device evidence is
+    reviewed.
 
 ## Evidence record
 

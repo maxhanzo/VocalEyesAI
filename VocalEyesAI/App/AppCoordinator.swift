@@ -25,7 +25,7 @@ final class AppCoordinator {
         self.profileStore = profileStore
         self.eyeTrackingService = CameraCalibrationCaptureService()
         self.diagnosticService = DiagnosticMeasurementService()
-        self.route = profileStore.load() == nil ? .calibration : .communication
+        self.route = profileStore.load()?.isCompatibleWithCurrentRecognizer == true ? .communication : .calibration
         self.calibrationViewModel = CalibrationViewModel(
             plan: .standard,
             captureService: eyeTrackingService,
@@ -43,7 +43,7 @@ final class AppCoordinator {
     func enterCommunication() {
         calibrationViewModel.stopPreviewTracking()
 
-        guard calibrationViewModel.profileWasSaved(), profileStore.load() != nil else {
+        guard calibrationViewModel.profileWasSaved(), profileStore.load()?.isCompatibleWithCurrentRecognizer == true else {
             return
         }
 

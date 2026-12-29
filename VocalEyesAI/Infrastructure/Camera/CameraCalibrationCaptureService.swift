@@ -297,7 +297,7 @@ final class CameraCalibrationCaptureService: NSObject, CalibrationCapturing, Cam
     }
 
     private func publish(_ frame: CameraPreviewFrame) {
-        if frame.status == .tracking, let measurement = frame.fullImageMeasurement {
+        if frame.status == .tracking, let measurement = frame.eyeRelativeMeasurement {
             activeCapture?.samples.append(
                 CGPoint(x: measurement.x, y: measurement.y)
             )

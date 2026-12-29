@@ -1,5 +1,15 @@
 import Foundation
 
+enum CalibrationMeasurementStrategy: String, Codable, Sendable {
+    case fullImagePupilMidpoint = "Full-image pupil midpoint"
+    case eyeRelativePupilPosition = "Eye-relative pupil position"
+}
+
+enum CalibrationCoordinateConvention {
+    static let eyeRelativeV1 = "eye-relative eye-corner axis; x follows the user-relative horizontal axis and y follows the local Vision vertical axis; preview mirroring is not applied"
+    static let legacyFullImage = "legacy full-image pupil midpoint"
+}
+
 enum CalibrationTarget: String, CaseIterable, Codable, Identifiable, Sendable {
     case center
     case left
@@ -93,6 +103,41 @@ struct CalibrationProfile: Codable, Sendable {
     let createdAt: Date
     let captures: [CalibrationCapture]
     let previewRadius: Double
+    let measurementStrategy: CalibrationMeasurementStrategy
+    let coordinateConvention: String
+
+    init(
+        createdAt: Date,
+        captures: [CalibrationCapture],
+        previewRadius: Double,
+        measurementStrategy: CalibrationMeasurementStrategy = .eyeRelativePupilPosition,
+        coordinateConvention: String = CalibrationCoordinateConvention.eyeRelativeV1
+    ) {
+        self.createdAt = createdAt
+        self.captures = captures
+        self.previewRadius = previewRadius
+        self.measurementStrategy = measurementStrategy
+        self.coordinateConvention = coordinateConvention
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        captures = try container.decode([CalibrationCapture].self, forKey: .captures)
+        previewRadius = try container.decode(Double.self, forKey: .previewRadius)
+        measurementStrategy = try container.decodeIfPresent(CalibrationMeasurementStrategy.self, forKey: .measurementStrategy) ?? .fullImagePupilMidpoint
+        coordinateConvention = try container.decodeIfPresent(String.self, forKey: .coordinateConvention) ?? CalibrationCoordinateConvention.legacyFullImage
+    }
+
+    var isCompatibleWithCurrentRecognizer: Bool {
+        measurementStrategy == .eyeRelativePupilPosition && coordinateConvention == CalibrationCoordinateConvention.eyeRelativeV1
+    }
+}
+
+extension CalibrationProfile {
+    private enum CodingKeys: String, CodingKey {
+        case createdAt, captures, previewRadius, measurementStrategy, coordinateConvention
+    }
 }
 
 struct CalibrationVerificationResult: Equatable, Sendable {
@@ -145,3 +190,36 @@ struct CalibrationCandidateRecognizer: Sendable {
         return dx * dx + dy * dy
     }
 }
+
+struct CalibrationRollingStability {
+    static let windowSamples = 8
+    static let requiredSupport = 6
+
+    static var intervalDescription: String {
+        "last 8 usable samples (approximately 180–205 ms at the 39–45 fps observed in the device export)"
+    }
+
+    static var supportDescription: String {
+        "at least 6 of the last 8 provisional winners (75% support)"
+    }
+
+    static func latestResult(
+        from provisionalWinners: [CalibrationTarget],
+        windowSize: Int = windowSamples,
+        requiredSupport: Int = CalibrationRollingStability.requiredSupport
+    ) -> CalibrationTarget? {
+        guard provisionalWinners.count >= windowSize else { return nil }
+        var latest: CalibrationTarget?
+        for end in windowSize...provisionalWinners.count {
+            let window = provisionalWinners[(end - windowSize)..<end]
+            let counts = Dictionary(grouping: window, by: { $0 }).mapValues(\.count)
+            guard let winner = counts.max(by: { $0.value < $1.value }),
+                  winner.value >= requiredSupport,
+                  window.last == winner.key else { continue }
+            latest = winner.key
+        }
+        return latest
+    }
+}
+
+typealias DiagnosticRollingStability = CalibrationRollingStability
