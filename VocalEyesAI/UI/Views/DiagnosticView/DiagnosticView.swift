@@ -6,6 +6,7 @@ struct DiagnosticView: View {
     let viewModel: DiagnosticViewModel
     let previewProvider: any CameraPreviewProviding
     let onClose: () -> Void
+    let handsFreeDiagnostic: HandsFreeInputCoordinator?
     @State private var showPupilMarkers = true
     #if DEBUG
     @State private var exportItem: DiagnosticShareItem?
@@ -137,6 +138,65 @@ struct DiagnosticView: View {
                     }
                 }
             }
+            if !viewModel.captureDiagnosticSummaries.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Capture diagnostics")
+                        .font(.caption.bold())
+                    ForEach(viewModel.captureDiagnosticSummaries, id: \.self) { summary in
+                        Text(summary).font(.caption2)
+                    }
+                }
+            }
+            if viewModel.canReverifyAcceptedProfile || !viewModel.acceptedProfileReports.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Accepted profile re-verification")
+                        .font(.caption.bold())
+                    Text("Calibration verification and the board use the same eye-relative samples and rolling 6-of-8 recognizer. The requested target is not supplied to either recognizer.")
+                        .font(.caption2)
+                    ForEach(viewModel.acceptedProfileReports) { hold in
+                        Text(acceptedHoldHeader(hold))
+                            .font(.caption2.weight(.semibold))
+                        Text(acceptedHoldResult(hold))
+                            .font(.caption2)
+                        Text(hold.finalDecisionReason)
+                            .font(.caption2)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(hold.perSample) { sample in
+                                    Text(acceptedSampleLine(sample))
+                                        .font(.system(size: 9, design: .monospaced))
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(6)
+                .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+            }
+            if let rightHold = viewModel.acceptedProfileReports.last(where: {
+                $0.requestedTarget == CalibrationTarget.right.displayName
+            }), let printedG = handsFreeDiagnostic?.diagnosticSnapshot, printedG.label == "G" {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Accepted-profile comparison: calibration right arrow vs printed G")
+                        .font(.caption.bold())
+                    Text("Both use the same accepted eye-relative profile and the same final eight-sample 6-of-8 window.")
+                        .font(.caption2)
+                    Text("Calibration arrow — rolling \(rightHold.rollingResult ?? "inconclusive"), delivered \(rightHold.deliveredDirection ?? "none")")
+                        .font(.caption2)
+                    Text("Printed G — rolling \(printedG.rollingResult?.displayName ?? "inconclusive"), delivered \(printedG.deliveredDirection.map { String(describing: $0) } ?? "none"), phase \(printedG.boardPhase), locked \(printedG.lockedBlock ?? "none")")
+                        .font(.caption2)
+                    Text("Final-eight votes — arrow \(winnerCountsText(rightHold.finalEightWinnerCounts)); G \(winnerCountsText(printedG.finalEightWinnerCounts))")
+                        .font(.caption2)
+                    ForEach(Array(zip(rightHold.perSample, printedG.finalEightSamples)), id: \.0.id) { pair in
+                        let calibrationSample = pair.0
+                        let boardSample = pair.1
+                        Text("#\(calibrationSample.sampleIndex + 1) arrow C/R \(formatDistance(calibrationSample.distanceToCenter))/\(formatDistance(calibrationSample.distanceToRight)) · \(calibrationSample.provisionalWinner ?? "none") | G C/R \(formatDistance(boardSample.distanceToCenter))/\(formatDistance(boardSample.distanceToRight)) · \(boardSample.provisionalWinner?.displayName ?? "none")")
+                            .font(.system(size: 9, design: .monospaced))
+                    }
+                }
+                .padding(6)
+                .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+            }
         }
         .foregroundStyle(.white)
         .multilineTextAlignment(.center)
@@ -149,12 +209,26 @@ struct DiagnosticView: View {
         HStack(spacing: 12) {
             Button("Speak") { viewModel.announceCurrentTarget() }.buttonStyle(.bordered)
             if viewModel.phase == .readyForVerification {
-                Button(viewModel.reports.isEmpty ? "Start Fresh Verification" : "Verify Next Prompt") {
-                    viewModel.reports.isEmpty ? viewModel.beginVerification() : viewModel.verifyNextPrompt()
+                Button(viewModel.isReverifyingAcceptedProfile || !viewModel.reports.isEmpty ? "Verify Next Prompt" : "Start Fresh Verification") {
+                    if viewModel.isReverifyingAcceptedProfile || !viewModel.reports.isEmpty {
+                        viewModel.verifyNextPrompt()
+                    } else {
+                        viewModel.beginVerification()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            } else if viewModel.phase == .verifying && viewModel.isReverifyingAcceptedProfile {
+                Button("Freeze current hold") {
+                    viewModel.finishAcceptedProfileHold()
                 }
                 .buttonStyle(.borderedProminent)
             } else if viewModel.phase == .ready {
-                Button("GO") { viewModel.beginCapture() }.buttonStyle(.borderedProminent)
+                if viewModel.canRetryCapture {
+                    Button("Retry flagged capture") { viewModel.retryFlaggedCapture() }
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    Button("GO") { viewModel.beginCapture() }.buttonStyle(.borderedProminent)
+                }
             } else {
                 Text("Camera window active").foregroundStyle(.secondary)
             }
@@ -169,6 +243,13 @@ struct DiagnosticView: View {
                 }
                 .buttonStyle(.bordered)
                 .accessibilityHint("Records fresh down and lower-left holds without recalibration")
+            }
+            if viewModel.canReverifyAcceptedProfile && viewModel.phase != .verifying {
+                Button("Re-verify accepted profile") {
+                    viewModel.beginAcceptedProfileReverification()
+                }
+                .buttonStyle(.bordered)
+                .accessibilityHint("Runs all nine calibration directions against the accepted profile without changing it")
             }
             #if DEBUG
             Button("Export Diagnostic Session") {
@@ -233,6 +314,43 @@ struct DiagnosticView: View {
             .sorted { $0.key.rawValue < $1.key.rawValue }
             .map { "\($0.key.rawValue) \($0.value)" }
             .joined(separator: ", ")
+    }
+
+    private func acceptedHoldHeader(_ hold: DiagnosticAcceptedProfileHoldRecord) -> String {
+        let lockedText = hold.lockedBlock.map { ", locked \($0)" } ?? ""
+        return "#\(hold.step) requested \(hold.requestedTarget) · \(hold.boardPhase)\(lockedText) · \(hold.usableMeasurements)/\(hold.framesReceived) usable"
+    }
+
+    private func acceptedHoldResult(_ hold: DiagnosticAcceptedProfileHoldRecord) -> String {
+        let nearest = hold.nearestCalibratedDirection ?? "unavailable"
+        let rolling = hold.rollingResult ?? "no stable direction"
+        let delivered = hold.deliveredDirection ?? "none"
+        return "Nearest: \(nearest) · rolling: \(rolling) · delivered to look(_:): \(delivered)"
+    }
+
+    private func acceptedSampleLine(_ sample: DiagnosticAcceptedProfileSampleRecord) -> String {
+        let nearest = sample.nearestDirection ?? "none"
+        let winner = sample.provisionalWinner ?? "none"
+        let distance = sample.nearestDistance.map { String(format: "%.3f", $0) } ?? "—"
+        return "#\(sample.sampleIndex + 1) \(nearest)/\(winner) nearest \(distance), C/R \(formatDistance(sample.distanceToCenter))/\(formatDistance(sample.distanceToRight)) · \(sample.decisionRule)"
+    }
+
+    private func formatDistance(_ value: Double?) -> String {
+        value.map { String(format: "%.3f", $0) } ?? "—"
+    }
+
+    private func winnerCountsText(_ counts: [String: Int]) -> String {
+        counts.sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: ", ")
+            .ifEmpty("none")
+    }
+
+    private func winnerCountsText(_ counts: [HandsFreeDiagnosticWinnerCount]) -> String {
+        counts.sorted { $0.target.displayName < $1.target.displayName }
+            .map { "\($0.target.displayName)=\($0.count)" }
+            .joined(separator: ", ")
+            .ifEmpty("none")
     }
 
     private var mismatchList: some View {
@@ -376,9 +494,15 @@ private extension String {
 
 #Preview {
     DiagnosticView(
-        viewModel: DiagnosticViewModel(service: PreviewDiagnosticService(), announcer: SilentSpeechAnnouncer()),
+        viewModel: DiagnosticViewModel(
+            service: PreviewDiagnosticService(),
+            announcer: SilentSpeechAnnouncer(),
+            profileStore: UserDefaultsCalibrationProfileStore(),
+            boardViewModel: VocalEyesViewModel()
+        ),
         previewProvider: PreviewCameraProvider(),
-        onClose: {}
+        onClose: {},
+        handsFreeDiagnostic: nil
     )
 }
 

@@ -15,9 +15,11 @@ final class AppCoordinator {
     let diagnosticService: DiagnosticMeasurementService
 
     private(set) var route: Route
+    private var routeBeforeDiagnostic: Route = .calibration
     let calibrationViewModel: CalibrationViewModel
     let diagnosticViewModel: DiagnosticViewModel
     let vocalEyesViewModel: VocalEyesViewModel
+    let handsFreeInputCoordinator: HandsFreeInputCoordinator
 
     init(
         profileStore: any CalibrationProfileStoring = UserDefaultsCalibrationProfileStore()
@@ -33,11 +35,18 @@ final class AppCoordinator {
             profileStore: profileStore,
             announcer: OfflineSpeechAnnouncer()
         )
+        self.vocalEyesViewModel = VocalEyesViewModel()
         self.diagnosticViewModel = DiagnosticViewModel(
             service: diagnosticService,
-            announcer: OfflineSpeechAnnouncer()
+            announcer: OfflineSpeechAnnouncer(),
+            profileStore: profileStore,
+            boardViewModel: vocalEyesViewModel
         )
-        self.vocalEyesViewModel = VocalEyesViewModel()
+        self.handsFreeInputCoordinator = HandsFreeInputCoordinator(
+            viewModel: vocalEyesViewModel,
+            gazeService: eyeTrackingService,
+            profileStore: profileStore
+        )
     }
 
     func enterCommunication() {
@@ -48,24 +57,32 @@ final class AppCoordinator {
         }
 
         route = .communication
+        handsFreeInputCoordinator.start()
     }
 
     func showCalibration() {
+        handsFreeInputCoordinator.stop()
         diagnosticViewModel.stop()
         route = .calibration
     }
 
     func showDiagnostic() {
+        routeBeforeDiagnostic = route
+        handsFreeInputCoordinator.stop()
         diagnosticViewModel.stop()
         route = .diagnostic
     }
 
     func closeDiagnostic() {
         diagnosticViewModel.stop()
-        route = .calibration
+        route = routeBeforeDiagnostic
+        if route == .communication {
+            handsFreeInputCoordinator.start()
+        }
     }
 
     func resetCalibration() {
+        handsFreeInputCoordinator.stop()
         calibrationViewModel.reset()
         route = .calibration
     }

@@ -20,13 +20,19 @@ struct ContentView: View {
                 DiagnosticView(
                     viewModel: coordinator.diagnosticViewModel,
                     previewProvider: coordinator.diagnosticService,
-                    onClose: coordinator.closeDiagnostic
+                    onClose: coordinator.closeDiagnostic,
+                    handsFreeDiagnostic: coordinator.handsFreeInputCoordinator
                 )
 
             case .communication:
                 VocalEyesView(
                     viewModel: coordinator.vocalEyesViewModel,
-                    onOpenCalibration: coordinator.resetCalibration
+                    onOpenCalibration: coordinator.resetCalibration,
+                    onOpenDiagnostic: coordinator.showDiagnostic,
+                    onConfirm: coordinator.handsFreeInputCoordinator.confirm,
+                    onStartGaze: coordinator.handsFreeInputCoordinator.start,
+                    onStopGaze: coordinator.handsFreeInputCoordinator.stop,
+                    handsFreeDiagnostic: coordinator.handsFreeInputCoordinator
                 )
             }
         }

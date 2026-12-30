@@ -93,6 +93,32 @@ final class CalibrationVerificationTests: XCTestCase {
         XCTAssertEqual([detected, detected, detected], [CalibrationTarget.left, .left, .left])
     }
 
+    func testAcceptedProfileReverificationUsesSameFinalEightForBoardDelivery() {
+        let captures = CalibrationTarget.allCases.map { target in
+            CalibrationCapture(
+                target: target,
+                validSampleCount: 20,
+                meanX: target == .left ? -1 : target == .right ? 1 : 0,
+                meanY: target == .upperLeft || target == .upperRight ? 1 : target == .lowerLeft || target == .lowerRight ? -1 : 0,
+                dispersion: 0.02
+            )
+        }
+        let recognizer = CalibrationCandidateRecognizer(captures: captures)
+        let samples = Array(repeating: DiagnosticMeasurement(x: 1, y: 0), count: 8)
+        let winners = samples.compactMap { recognizer.classifyCandidate($0) }
+
+        XCTAssertEqual(winners, Array(repeating: .right, count: 8))
+        XCTAssertEqual(
+            CalibrationRollingStability.latestResult(from: winners),
+            .right
+        )
+        XCTAssertEqual(
+            CalibrationCandidateRecognizer(captures: captures).rankedCandidates(samples.last!).first?.target,
+            .right
+        )
+        XCTAssertEqual(samples.count, CalibrationRollingStability.windowSamples)
+    }
+
     func testDiagnosticExportPreservesLeftToUpMismatchAfterAdvancingPrompt() throws {
         let reference = DiagnosticCalibrationReferenceRecord(
             target: CalibrationTarget.left.displayName,
@@ -216,7 +242,8 @@ final class CalibrationVerificationTests: XCTestCase {
             failedVerificationAttempts: [],
             caregiverFacingDecisionSource: "CalibrationViewModel.updateVerificationRecognition",
             caregiverFacingDecisionRule: "full-image recognition with three consecutive winners",
-            profileAcceptanceRule: "all nine production directions must be stable matches"
+            profileAcceptanceRule: "all nine production directions must be stable matches",
+            acceptedProfileReverificationAttempts: []
         )
 
         let data = try JSONEncoder().encode(session)

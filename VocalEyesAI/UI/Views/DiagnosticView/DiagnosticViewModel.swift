@@ -33,6 +33,10 @@ struct DiagnosticCaptureRecord: Codable, Identifiable, Sendable {
     let positioningStatus: String
     let fullImageUsableMeasurements: Int
     let eyeRelativeUsableMeasurements: Int
+    let diagnosticWarning: String?
+    let requiresCaregiverRetry: Bool
+    let eyeRelativeSpread: Double?
+    let eyeRelativeSeparationFromLeft: Double?
 }
 
 struct DiagnosticVerificationExportRecord: Codable, Identifiable, Sendable {
@@ -97,6 +101,40 @@ struct DiagnosticFailedVerificationRecord: Codable, Identifiable, Sendable {
     let calibrationReferences: [DiagnosticCalibrationReferenceRecord]
 }
 
+struct DiagnosticAcceptedProfileSampleRecord: Codable, Identifiable, Sendable {
+    let sampleIndex: Int
+    let x: Double
+    let y: Double
+    let nearestDirection: String?
+    let nearestDistance: Double?
+    let distanceToCenter: Double?
+    let distanceToRight: Double?
+    let provisionalWinner: String?
+    let decisionRule: String
+
+    var id: Int { sampleIndex }
+}
+
+struct DiagnosticAcceptedProfileHoldRecord: Codable, Identifiable, Sendable {
+    let id: UUID
+    let step: Int
+    let requestedTarget: String
+    let acceptedProfileCreatedAt: Date
+    let framesReceived: Int
+    let usableMeasurements: Int
+    let positioningStatus: String
+    let boardPhase: String
+    let lockedBlock: String?
+    let nearestCalibratedDirection: String?
+    let nearestCalibratedDistance: Double?
+    let perSample: [DiagnosticAcceptedProfileSampleRecord]
+    let finalEightWinnerCounts: [String: Int]
+    let rollingResult: String?
+    let deliveredDirection: String?
+    let decisionRule: String
+    let finalDecisionReason: String
+}
+
 struct DiagnosticSessionExport: Codable, Sendable {
     let schemaVersion: String
     let exportedAt: Date
@@ -110,6 +148,7 @@ struct DiagnosticSessionExport: Codable, Sendable {
     let caregiverFacingDecisionSource: String
     let caregiverFacingDecisionRule: String
     let profileAcceptanceRule: String
+    let acceptedProfileReverificationAttempts: [DiagnosticAcceptedProfileHoldRecord]
 }
 
 struct DiagnosticVerificationReport: Identifiable, Sendable {
@@ -180,6 +219,8 @@ final class DiagnosticViewModel {
 
     private let service: any DiagnosticMeasuring
     private let announcer: any SpeechAnnouncing
+    private let profileStore: any CalibrationProfileStoring
+    private let boardViewModel: VocalEyesViewModel
     private var streamTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
     private var captureResults: [CalibrationTarget: DiagnosticWindowResult] = [:]
@@ -194,6 +235,10 @@ final class DiagnosticViewModel {
     private var isRepeatComparison = false
     private var liveFullImageSamples: [DiagnosticMeasurement] = []
     private var liveEyeRelativeSamples: [DiagnosticMeasurement] = []
+    private var acceptedProfile: CalibrationProfile?
+    private var isAcceptedProfileReverification = false
+    private var finishAcceptedHoldRequested = false
+    private var retryTarget: CalibrationTarget?
 
     private(set) var ringLightCondition: DiagnosticRingLightCondition = .off
     private(set) var phase: Phase = .ready
@@ -208,18 +253,24 @@ final class DiagnosticViewModel {
     private(set) var captureHistory: [DiagnosticCaptureRecord] = []
     private(set) var failedVerificationAttempts: [DiagnosticFailedVerificationRecord] = []
     private(set) var mismatchRecords: [String] = []
+    private(set) var acceptedProfileReports: [DiagnosticAcceptedProfileHoldRecord] = []
+    private(set) var latestCaptureWarning: String?
 
     init(
         service: any DiagnosticMeasuring,
-        announcer: any SpeechAnnouncing
+        announcer: any SpeechAnnouncing,
+        profileStore: any CalibrationProfileStoring,
+        boardViewModel: VocalEyesViewModel
     ) {
         self.service = service
         self.announcer = announcer
+        self.profileStore = profileStore
+        self.boardViewModel = boardViewModel
         self.activeVerificationOrder = verificationOrder
     }
 
     var target: CalibrationTarget {
-        CalibrationTarget.allCases[targetIndex]
+        retryTarget ?? CalibrationTarget.allCases[targetIndex]
     }
 
     var prompt: CalibrationTarget {
@@ -234,6 +285,18 @@ final class DiagnosticViewModel {
     }
 
     var canCapture: Bool { phase == .ready }
+    var canRetryCapture: Bool { canCapture && retryTarget != nil && latestCaptureWarning != nil }
+    var captureDiagnosticSummaries: [String] {
+        captureHistory.compactMap { record in
+            if let warning = record.diagnosticWarning {
+                return "\(record.target): \(warning)"
+            }
+            guard record.target == CalibrationTarget.upperLeft.displayName,
+                  let spread = record.eyeRelativeSpread,
+                  let separation = record.eyeRelativeSeparationFromLeft else { return nil }
+            return "upper left: separation from left \(String(format: "%.3f", separation)); capture spread \(String(format: "%.3f", spread))"
+        }
+    }
     var canVerify: Bool { phase == .readyForVerification }
     var canRunRingLightExperiment: Bool { phase == .readyForVerification || phase == .complete }
     var repeatComparisonSummaries: [String] {
@@ -312,7 +375,15 @@ final class DiagnosticViewModel {
     }
 
     var canExportSession: Bool {
-        !captureHistory.isEmpty || !reports.isEmpty
+        !captureHistory.isEmpty || !reports.isEmpty || !acceptedProfileReports.isEmpty
+    }
+
+    var canReverifyAcceptedProfile: Bool {
+        profileStore.load()?.isCompatibleWithCurrentRecognizer == true
+    }
+
+    var isReverifyingAcceptedProfile: Bool {
+        isAcceptedProfileReverification
     }
 
     func exportSessionData() throws -> Data {
@@ -339,7 +410,8 @@ final class DiagnosticViewModel {
             failedVerificationAttempts: failedVerificationAttempts,
             caregiverFacingDecisionSource: "CalibrationViewModel.updateVerificationRecognition",
             caregiverFacingDecisionRule: "CalibrationViewModel uses eyeRelativeMeasurement with the shared rolling 6-of-8 stable output; the requested prompt is never passed to the recognizer",
-            profileAcceptanceRule: "CalibrationViewModel enables acceptance only after all nine requested directions have stable eye-relative matches; an incompatible legacy full-image profile routes to fresh calibration"
+            profileAcceptanceRule: "CalibrationViewModel enables acceptance only after all nine requested directions have stable eye-relative matches; an incompatible legacy full-image profile routes to fresh calibration",
+            acceptedProfileReverificationAttempts: acceptedProfileReports
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -413,8 +485,12 @@ final class DiagnosticViewModel {
                 }
 
                 let result = try await service.finishWindow()
-                captureResults[target] = result
-                candidateRevision += 1
+                let warning = lowerDiagonalWarning(for: target, result: result)
+                if warning == nil {
+                    captureResults[target] = result
+                    candidateRevision += 1
+                }
+                latestCaptureWarning = warning
                 captureHistory.append(
                     DiagnosticCaptureRecord(
                         id: UUID(),
@@ -425,15 +501,26 @@ final class DiagnosticViewModel {
                         framesReceived: result.framesReceived,
                         positioningStatus: result.positioningStatus.rawValue,
                         fullImageUsableMeasurements: result.fullImageSamples.count,
-                        eyeRelativeUsableMeasurements: result.eyeRelativeSamples.count
+                        eyeRelativeUsableMeasurements: result.eyeRelativeSamples.count,
+                        diagnosticWarning: warning,
+                        requiresCaregiverRetry: warning != nil,
+                        eyeRelativeSpread: spread(of: result.eyeRelativeSamples),
+                        eyeRelativeSeparationFromLeft: target == .upperLeft ? separationFromLeft(result: result) : nil
                     )
                 )
 
-                if captureResults.count == CalibrationTarget.allCases.count {
+                if let warning {
+                    retryTarget = target
+                    phase = .ready
+                    statusMessage = "\(warning) Tap Retry flagged capture."
+                } else if captureResults.count == CalibrationTarget.allCases.count {
+                    retryTarget = nil
                     phase = .readyForVerification
                     verificationIndex = 0
                     statusMessage = "All labeled captures collected. Start fresh verification."
                 } else {
+                    retryTarget = nil
+                    latestCaptureWarning = nil
                     targetIndex += 1
                     phase = .ready
                     statusMessage = "Capture saved. \(CalibrationTarget.allCases[targetIndex].instruction)"
@@ -450,7 +537,11 @@ final class DiagnosticViewModel {
                         framesReceived: 0,
                         positioningStatus: latestFrame?.observation.status.rawValue ?? TrackingStatus.awaitingCalibration.rawValue,
                         fullImageUsableMeasurements: 0,
-                        eyeRelativeUsableMeasurements: 0
+                        eyeRelativeUsableMeasurements: 0,
+                        diagnosticWarning: nil,
+                        requiresCaregiverRetry: false,
+                        eyeRelativeSpread: nil,
+                        eyeRelativeSeparationFromLeft: nil
                     )
                 )
                 phase = .ready
@@ -460,6 +551,52 @@ final class DiagnosticViewModel {
         }
     }
 
+    func retryFlaggedCapture() {
+        guard canRetryCapture else { return }
+        latestCaptureWarning = nil
+        statusMessage = "Retry \(target.displayName). Hold through the spoken countdown."
+        beginCapture()
+    }
+
+    private func separationFromLeft(result: DiagnosticWindowResult) -> Double? {
+        guard let upperLeft = mean(of: result.eyeRelativeSamples),
+              let leftResult = captureResults[.left],
+              let left = mean(of: leftResult.eyeRelativeSamples) else {
+            return nil
+        }
+        return hypot(upperLeft.x - left.x, upperLeft.y - left.y)
+    }
+
+    private func lowerDiagonalWarning(
+        for target: CalibrationTarget,
+        result: DiagnosticWindowResult
+    ) -> String? {
+        let horizontalTarget: CalibrationTarget
+        switch target {
+        case .lowerLeft: horizontalTarget = .left
+        case .lowerRight: horizontalTarget = .right
+        default: return nil
+        }
+
+        guard let diagonal = mean(of: result.eyeRelativeSamples),
+              let centerResult = captureResults[.center],
+              let cardinalResult = captureResults[horizontalTarget],
+              let center = mean(of: centerResult.eyeRelativeSamples),
+              let cardinal = mean(of: cardinalResult.eyeRelativeSamples) else {
+            return nil
+        }
+
+        let diagonalSide = diagonal.x - center.x
+        let cardinalSide = cardinal.x - center.x
+        guard abs(diagonalSide) > 0.000001,
+              abs(cardinalSide) > 0.000001,
+              diagonalSide.sign != cardinalSide.sign else {
+            return nil
+        }
+
+        return "\(target.displayName) is on the opposite horizontal side of center from \(horizontalTarget.displayName). Preserve the \(target.displayName) label and retry this target."
+    }
+
     func setRingLightCondition(_ condition: DiagnosticRingLightCondition) {
         guard phase != .verifying else { return }
         ringLightCondition = condition
@@ -467,12 +604,30 @@ final class DiagnosticViewModel {
 
     func beginVerification() {
         guard canVerify else { return }
+        isAcceptedProfileReverification = false
+        acceptedProfile = nil
         activeVerificationOrder = verificationOrder
         isRepeatComparison = false
         reports = []
         mismatchRecords = []
         verificationIndex = 0
         phase = .verifying
+        runVerificationStep()
+    }
+
+    func beginAcceptedProfileReverification() {
+        guard canReverifyAcceptedProfile,
+              let profile = profileStore.load(),
+              profile.isCompatibleWithCurrentRecognizer else { return }
+        acceptedProfile = profile
+        acceptedProfileReports = []
+        activeVerificationOrder = CalibrationViewModel.verificationOrder
+        isAcceptedProfileReverification = true
+        finishAcceptedHoldRequested = false
+        isRepeatComparison = false
+        verificationIndex = 0
+        phase = .verifying
+        statusMessage = "Accepted profile re-verification: hold each target until the result freezes."
         runVerificationStep()
     }
 
@@ -508,6 +663,10 @@ final class DiagnosticViewModel {
     }
 
     private func runVerificationStep() {
+        if isAcceptedProfileReverification {
+            runAcceptedProfileVerificationStep()
+            return
+        }
         let expected = prompt
         statusMessage = "Requested \(expected.rawValue). Recognition is live and independent."
 
@@ -563,6 +722,76 @@ final class DiagnosticViewModel {
                 statusMessage = error.localizedDescription
             }
         }
+    }
+
+    private func runAcceptedProfileVerificationStep() {
+        guard let profile = acceptedProfile else { return }
+        let expected = prompt
+        finishAcceptedHoldRequested = false
+        let boardPhase = boardPhase(for: boardViewModel.selection)
+        let lockedBlock = lockedBlock(for: boardViewModel.selection)
+        statusMessage = "Requested (expected.displayName). Keep looking until the hold freezes."
+
+        captureTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await service.beginWindow(target: expected)
+                await announcer.announceAndWait(expected.instruction)
+                _ = await waitForAcceptedProfileStability(profile: profile)
+                let result = try await service.finishWindow()
+                let record = makeAcceptedProfileHoldRecord(
+                    result: result,
+                    expected: expected,
+                    profile: profile,
+                    boardPhase: boardPhase,
+                    lockedBlock: lockedBlock
+                )
+                acceptedProfileReports.append(record)
+
+                if verificationIndex == activeVerificationOrder.count - 1 {
+                    phase = .complete
+                    statusMessage = "Accepted profile re-verification complete. Review all nine holds."
+                } else {
+                    verificationIndex += 1
+                    phase = .readyForVerification
+                    statusMessage = "Hold frozen. Tap Verify Next Prompt for (prompt.displayName)."
+                }
+            } catch {
+                phase = .readyForVerification
+                statusMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func finishAcceptedProfileHold() {
+        guard isAcceptedProfileReverification, phase == .verifying else { return }
+        finishAcceptedHoldRequested = true
+    }
+
+    private func waitForAcceptedProfileStability(profile: CalibrationProfile) async -> Bool {
+        let recognizer = CalibrationCandidateRecognizer(captures: profile.captures)
+        var winners: [CalibrationTarget] = []
+        var lastTimestamp: Date?
+        let deadline = Date().addingTimeInterval(8)
+
+        while !Task.isCancelled && !finishAcceptedHoldRequested && Date() < deadline {
+            if let frame = latestFrame,
+               frame.timestamp != lastTimestamp,
+               let measurement = frame.eyeRelative {
+                lastTimestamp = frame.timestamp
+                if let winner = recognizer.classifyCandidate(measurement) {
+                    winners.append(winner)
+                    winners = Array(winners.suffix(CalibrationRollingStability.windowSamples))
+                    if CalibrationRollingStability.latestResult(from: winners) != nil {
+                        return true
+                    }
+                } else {
+                    winners.removeAll()
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        return false
     }
 
     func verifyNextPrompt() {
@@ -785,6 +1014,157 @@ final class DiagnosticViewModel {
             eyeRelativeLeftUpComparison: report.eyeRelativeLeftUpComparison,
             calibrationReferences: report.calibrationReferences
         )
+    }
+
+    private func makeAcceptedProfileHoldRecord(
+        result: DiagnosticWindowResult,
+        expected: CalibrationTarget,
+        profile: CalibrationProfile,
+        boardPhase: String,
+        lockedBlock: String?
+    ) -> DiagnosticAcceptedProfileHoldRecord {
+        let samples = result.eyeRelativeSamples
+        let recognizer = CalibrationCandidateRecognizer(captures: profile.captures)
+        let perSample = samples.enumerated().map { index, measurement in
+            let ranked = recognizer.rankedCandidates(measurement)
+            let nearest = ranked.first
+            let provisional = recognizer.classifyCandidate(measurement)
+            let rule: String
+            if provisional == nil, nearest != nil {
+                rule = "nearest candidate suppressed: runner-up gap below 0.05"
+            } else if provisional == nearest?.target {
+                rule = "nearest calibrated reference"
+            } else {
+                rule = "no usable calibrated candidate"
+            }
+            return DiagnosticAcceptedProfileSampleRecord(
+                sampleIndex: index,
+                x: measurement.x,
+                y: measurement.y,
+                nearestDirection: nearest?.target.displayName,
+                nearestDistance: nearest?.distance,
+                distanceToCenter: profileReferenceDistance(profile, from: measurement, to: .center),
+                distanceToRight: profileReferenceDistance(profile, from: measurement, to: .right),
+                provisionalWinner: provisional?.displayName,
+                decisionRule: rule
+            )
+        }
+        let finalEight = Array(perSample.suffix(CalibrationRollingStability.windowSamples))
+        let finalWinners = finalEight.compactMap { $0.provisionalWinner }.compactMap(CalibrationTarget.init(rawValue:))
+        let finalEightWinnerCounts = CalibrationTarget.allCases.reduce(into: [String: Int]()) { counts, target in
+            let count = finalWinners.filter { $0 == target }.count
+            if count > 0 {
+                counts[target.displayName] = count
+            }
+        }
+        let rolling = CalibrationRollingStability.latestResult(from: finalWinners)
+        let delivered = rolling.map(eyeMovement)
+        if let delivered {
+            boardViewModel.look(delivered)
+        }
+        let nearest = samples.isEmpty ? nil : nearestTarget(
+            for: samples,
+            profile: profile
+        )
+        let finalReason: String
+        if samples.count < CalibrationRollingStability.windowSamples {
+            finalReason = "inconclusive: fewer than (CalibrationRollingStability.windowSamples) usable eye-relative samples"
+        } else if rolling == nil {
+            finalReason = "inconclusive: final eight provisional winners did not provide (CalibrationRollingStability.supportDescription)"
+        } else {
+            finalReason = "settled by the final eight eye-relative samples with (CalibrationRollingStability.supportDescription)"
+        }
+        return DiagnosticAcceptedProfileHoldRecord(
+            id: UUID(),
+            step: acceptedProfileReports.count + 1,
+            requestedTarget: expected.displayName,
+            acceptedProfileCreatedAt: profile.createdAt,
+            framesReceived: result.framesReceived,
+            usableMeasurements: samples.count,
+            positioningStatus: result.positioningStatus.rawValue,
+            boardPhase: boardPhase,
+            lockedBlock: lockedBlock,
+            nearestCalibratedDirection: nearest?.target.displayName,
+            nearestCalibratedDistance: nearest?.distance,
+            perSample: finalEight,
+            finalEightWinnerCounts: finalEightWinnerCounts,
+            rollingResult: rolling?.displayName,
+            deliveredDirection: delivered.map(displayName),
+            decisionRule: "Calibration verification and the communication board use the accepted eye-relative profile with the shared rolling 6-of-8 recognizer; the requested target is not an input",
+            finalDecisionReason: finalReason
+        )
+    }
+
+    private func nearestTarget(
+        for samples: [DiagnosticMeasurement],
+        profile: CalibrationProfile
+    ) -> CalibrationCandidateScore? {
+        guard let mean = mean(of: samples) else { return nil }
+        return CalibrationCandidateRecognizer(captures: profile.captures)
+            .rankedCandidates(mean)
+            .first
+    }
+
+    private func profileReferenceDistance(
+        _ profile: CalibrationProfile,
+        from measurement: DiagnosticMeasurement,
+        to target: CalibrationTarget
+    ) -> Double? {
+        guard let reference = profile.captures.first(where: { $0.target == target }) else {
+            return nil
+        }
+        let dx = measurement.x - reference.meanX
+        let dy = measurement.y - reference.meanY
+        return hypot(dx, dy)
+    }
+
+    private func eyeMovement(for target: CalibrationTarget) -> EyeMovement {
+        switch target {
+        case .center: .neutral
+        case .left: .left
+        case .right: .right
+        case .up: .up
+        case .down: .down
+        case .upperLeft: .upperLeft
+        case .upperRight: .upperRight
+        case .lowerLeft: .lowerLeft
+        case .lowerRight: .lowerRight
+        }
+    }
+
+    private func displayName(_ movement: EyeMovement) -> String {
+        switch movement {
+        case .neutral: "center"
+        case .up: "up"
+        case .down: "down"
+        case .left: "left"
+        case .right: "right"
+        case .upperLeft: "upper left"
+        case .upperMiddle: "up"
+        case .upperRight: "upper right"
+        case .lowerLeft: "lower left"
+        case .lowerMiddle: "down"
+        case .lowerRight: "lower right"
+        }
+    }
+
+    private func boardPhase(for selection: VocalEyesViewModel.Selection) -> String {
+        switch selection {
+        case .choosingBlock: "block selection"
+        case .choosingLetter: "letter selection"
+        }
+    }
+
+    private func lockedBlock(for selection: VocalEyesViewModel.Selection) -> String? {
+        guard case .choosingLetter(let block, _) = selection else { return nil }
+        switch block {
+        case .upperLeft: return "upper left"
+        case .upperMiddle: return "upper middle"
+        case .upperRight: return "upper right"
+        case .lowerLeft: return "lower left"
+        case .lowerMiddle: return "lower middle"
+        case .lowerRight: return "lower right"
+        }
     }
 
     private func calibrationReferenceRecords() -> [DiagnosticCalibrationReferenceRecord] {

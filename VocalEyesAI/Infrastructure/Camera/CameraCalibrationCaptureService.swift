@@ -14,7 +14,7 @@ enum CameraCaptureError: Error {
     case observationStreamNotRunning
 }
 
-final class CameraCalibrationCaptureService: NSObject, CalibrationCapturing, CameraObservationStreaming, CameraPreviewProviding, @unchecked Sendable {
+final class CameraCalibrationCaptureService: NSObject, CalibrationCapturing, CameraObservationStreaming, GazeInputStreaming, CameraPreviewProviding, @unchecked Sendable {
     private let captureQueue = DispatchQueue(
         label: "com.uedasoft.vocaleyes.camera-capture",
         qos: .userInitiated
@@ -77,6 +77,34 @@ final class CameraCalibrationCaptureService: NSObject, CalibrationCapturing, Cam
         captureQueue.async {
             self.restingFaceCenter = point
         }
+    }
+
+    func startGazeStream() async throws -> AsyncStream<GazeInput> {
+        let observations = try await startObservationStream()
+        return AsyncStream { continuation in
+            let task = Task {
+                var sequence = 0
+                for await frame in observations {
+                    sequence += 1
+                    let measurement = frame.status == .tracking ? frame.eyeRelativeMeasurement : nil
+                    continuation.yield(GazeInput(
+                        measurement: measurement,
+                        availability: measurement == nil ? .unavailable : .usable,
+                        sampleSequence: sequence,
+                        timestamp: frame.timestamp
+                    ))
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { @Sendable [weak self] _ in
+                task.cancel()
+                self?.stopGazeStream()
+            }
+        }
+    }
+
+    func stopGazeStream() {
+        stopObservationStream()
     }
 
     func startCapture(

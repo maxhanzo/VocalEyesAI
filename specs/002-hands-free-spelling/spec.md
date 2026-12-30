@@ -26,8 +26,8 @@ and the board clears its highlights after each confirmation.
 **Acceptance Scenarios**:
 
 1. **Given** the accepted profile is active and the board is idle, **when** stable gaze selects
-   `up` and the caregiver touches confirm, **then** the blue block highlight locks on the up
-   block, the text remains unchanged, and letter selection begins.
+   a block direction such as `up` and the caregiver touches confirm, **then** the selected blue
+   block highlight locks, the text remains unchanged, and letter selection begins.
 2. **Given** the up block is locked and stable gaze selects `right`, **when** the caregiver
    touches confirm, **then** G is appended exactly once and the board resets its block and letter
    highlights.
@@ -157,8 +157,9 @@ gaze or blink event.
   when the current frame no longer provides a gaze measurement.
 - **FR-012**: A candidate MUST be committed at most once when touch confirmation and long-blink
   confirmation occur for the same selection.
-- **FR-013**: The first confirmation in a two-stage board selection MUST lock the blue block,
-  leave composed text unchanged, and keep the locked block identifiable during letter selection.
+- **FR-013**: Stage one MUST lock whichever block is selected, preserve that block's blue
+  highlight, leave composed text unchanged, and keep the locked block identifiable during letter
+  selection.
 - **FR-014**: The second confirmation MUST append the selected letter exactly once and reset the
   board's transient block and letter highlights. The existing mapping MUST produce G from up then
   right, A from upper left then left, and F from up then up.
@@ -209,13 +210,15 @@ gaze or blink event.
   stable candidate is selected.
 - **SC-004**: In deterministic tests, center gaze, ordinary blinks, tracking loss, and missing
   landmarks produce zero unintended confirmations.
-- **SC-005**: In deterministic tests, the complete GA sequence produces exactly two letters, G
-  followed by A, with no duplicate letter and no lingering highlight after each commit.
+- **SC-005**: In deterministic tests, the complete GA sequence follows the two-stage rule:
+  stage one locks whichever selected block and leaves text unchanged; stage two appends exactly
+  one letter and clears the highlights. The sequence produces exactly G followed by A, with no
+  duplicate letter.
 - **SC-006**: In physical-iPhone acceptance testing, the caregiver spells GA without touching the
   phone using the specified four gaze/long-blink pairs.
-- **SC-007**: In physical-iPhone acceptance testing, each of the four intended confirmations
-  produces exactly one board commit and the board clears its transient highlights after every
-  commit.
+- **SC-007**: In physical-iPhone acceptance testing, each stage-one confirmation preserves the
+  selected block highlight without changing text, and each stage-two confirmation appends exactly
+  one letter and clears the highlights.
 - **SC-008**: In recovery testing, Calibrate remains reachable by touch and the accepted profile
   remains usable after canceled or failed recalibration.
 - **SC-009**: In caregiver testing mode, the joystick remains usable; in hands-free mode, it is
